@@ -1,0 +1,65 @@
+@import "tailwindcss";
+@import "./styles/theme.css";
+html,
+body,
+#root {
+  overflow-y: hidden;
+  min-height: 100%;
+}
+
+/* Hide scrollbar in Chrome, Edge, Safari, and Opera */
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
+  display: none;
+}
+
+/* Hide scrollbar in Firefox and standard-compliant browsers */
+html,
+body {
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none; /* Legacy Edge */
+  overflow-y: auto;
+}
+
+.qp-skeleton-page,
+.qp-skeleton-panel,
+.qp-skeleton-row { display: grid; gap: .8rem; }
+.qp-skeleton-page { min-height: 100svh; align-content: center; justify-items: center; padding: 1.5rem; }
+.qp-skeleton-panel { padding: 1.25rem; border: 1px solid var(--border-subtle); border-radius: 1rem; background: var(--bg-surface); }
+.qp-skeleton-row { grid-template-columns: 2.5rem minmax(0, 1fr); align-items: center; padding: .75rem; }
+.qp-skeleton-mark, .qp-skeleton-line { display: block; background: var(--bg-surface-muted); animation: qp-skeleton-pulse 1.2s ease-in-out infinite alternate; }
+.qp-skeleton-mark { width: 2.5rem; height: 2.5rem; border-radius: .75rem; }
+.qp-skeleton-line { width: 72%; height: .75rem; border-radius: 999px; }
+.qp-skeleton-line-wide { width: min(22rem, 86vw); }
+.qp-skeleton-line-short { width: 44%; }
+@keyframes qp-skeleton-pulse { to { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .qp-skeleton-mark, .qp-skeleton-line { animation: none; } }
+
+.qp-shop-header-title { display: inline-block; max-width: 100%; border-radius: .55rem; background: var(--accent-soft); padding: .18rem .55rem; }
+.qp-shop-offline > main { filter: saturate(.7) brightness(.985); opacity: .9; }
+.qp-live-dot { position: relative; display: inline-block; width: .55rem; height: .55rem; flex: 0 0 .55rem; border-radius: 9999px; }
+.qp-live-dot.is-live { background: #16a34a; animation: qp-live-blink 1.2s ease-in-out infinite; }
+.qp-live-dot.is-offline { background: #dc2626; animation: qp-offline-blink 1.2s ease-in-out infinite; }
+@keyframes qp-live-blink { 50% { box-shadow: 0 0 0 .22rem rgb(22 163 74 / 18%); } }
+@keyframes qp-offline-blink { 50% { box-shadow: 0 0 0 .22rem rgb(220 38 38 / 18%); } }
+@media (prefers-reduced-motion: reduce) { .qp-live-dot { animation: none !important; } }
+
+/* On narrow screens, orders behave like a native app list instead of cards. */
+@media (max-width: 639px) {
+  .qp-customer-order main .qp-card:not(.group) {
+    border-inline: 0 !important;
+    border-top: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+  .qp-orders-list { gap: 0 !important; border-top: 1px solid var(--border-subtle); }
+  .qp-orders-list > article {
+    border: 0 !important;
+    border-bottom: 1px solid var(--border-subtle) !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    padding: 1rem 0 !important;
+  }
+}

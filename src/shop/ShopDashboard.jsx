@@ -1,0 +1,1241 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import "./Admin.css";
+import { useShopAuth } from "../context/authContext.jsx";
+import { useTheme } from "../context/themeContext.js";
+import { QRCodeSVG } from "qrcode.react";
+import ShopHeader from "./ShopHeader.jsx";
+import { SunIcon, MoonIcon } from "../icons/ShopIcons.jsx";
+import { browserCanRequestPrinter, printOrderFiles, requestPrinterAccess } from "../utils/printerSupport.js";
+import ShopApiClient from "../api/shopAPI.js";
+import LoadingSkeleton from "../components/LoadingSkeleton.jsx";
+import { io } from "socket.io-client";
+import {
+  PricingIcon,
+  BankAccountIcon,
+  EditShopIcon,
+  QrCodeIcon,
+} from "../icons/ShopIcons";
+
+const FILTERS = [
+  { id: "ALL", label: "All orders" },
+  { id: "QUEUED", label: "Ready to print" },
+  { id: "PRINTED", label: "Printed" },
+  { id: "COMPLETED", label: "Picked up" },
+  { id: "WAITING_PAYMENT", label: "Payment pending" },
+];
+
+const styles = {
+  page: { backgroundColor: "var(--bg-page)", color: "var(--text-primary)" },
+  surface: {
+    backgroundColor: "var(--bg-surface)",
+    borderColor: "var(--border-subtle)",
+    boxShadow: "var(--shadow-card)",
+  },
+  mutedSurface: {
+    backgroundColor: "var(--bg-surface-muted)",
+    borderColor: "var(--border-subtle)",
+    color: "var(--text-primary)",
+  },
+  hoverSurface: { backgroundColor: "var(--bg-surface-hover)" },
+  primary: { backgroundColor: "var(--bg-accent)", color: "var(--text-on-accent)" },
+  secondary: {
+    backgroundColor: "var(--bg-secondary)",
+    color: "var(--text-on-secondary)",
+  },
+  accentText: { color: "var(--text-accent)" },
+  secondaryText: { color: "var(--text-secondary)" },
+  mutedText: { color: "var(--text-muted)" },
+  accentSoft: {
+    backgroundColor: "var(--bg-accent-soft)",
+    color: "var(--text-accent)",
+    borderColor: "var(--border-accent)",
+  },
+  secondarySoft: {
+    backgroundColor: "var(--bg-secondary-soft)",
+    color: "var(--text-secondary-accent)",
+    borderColor: "var(--border-secondary)",
+  },
+  dangerSoft: {
+    backgroundColor: "var(--bg-danger-soft)",
+    color: "var(--text-danger)",
+    borderColor: "var(--text-danger)",
+  },
+  border: { borderColor: "var(--border-subtle)", color: "var(--text-primary)" },
+  overlay: { backgroundColor: "rgba(0, 0, 0, 0.58)" },
+};
+
+function normalizeOrderStatus(order) {
+  const rawStatus = String(order.orderStatus || "").trim().toUpperCase();
+  const payment = String(order.paymentStatus || "").trim().toUpperCase();
+
+  if (rawStatus === "COMPLETED" || rawStatus === "PICKED_UP") return "COMPLETED";
+  if (["PRINTED", "READY", "READY_FOR_PICKUP", "AUTO_PRINTED"].includes(rawStatus)) {
+    return "PRINTED";
+  }
+  if (["CANCELLED", "CANCELED"].includes(rawStatus)) return "CANCELLED";
+  return payment === "PAID" ? "QUEUED" : "WAITING_PAYMENT";
+}
+
+function formatAmount(amount) {
+  return new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 2,
+  }).format(Number(amount) || 0);
+}
+
+function formatDateTime(value) {
+  if (!value) return "Date unavailable";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Date unavailable";
+  return new Intl.DateTimeFormat("en-IN", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+}
+
+function formatBytes(value) {
+  const bytes = Number(value);
+  if (!Number.isFinite(bytes) || bytes < 0) return "Size unavailable";
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB"];
+  let size = bytes / 1024;
+  let unitIndex = 0;
+  while (size >= 1024 && unitIndex < units.length - 1) {
+    size /= 1024;
+    unitIndex += 1;
+  }
+  return `${size.toFixed(size >= 10 ? 0 : 1)} ${units[unitIndex]}`;
+}
+
+function getPrintOptions(file) {
+  let rawOptions = file?.printOptions ?? file?.print_options ?? file?.options;
+  if (typeof rawOptions === "string") {
+    try {
+      rawOptions = JSON.parse(rawOptions);
+    } catch {
+      rawOptions = {};
+    }
+  }
+  const options = rawOptions && typeof rawOptions === "object" ? rawOptions : {};
+  const color = options.colorMode ?? options.color_mode ?? options.color ?? options.colour;
+  const paper = options.paperSize ?? options.paper_size ?? options.size;
+  const duplex = options.duplex ?? options.doubleSided ?? options.double_sided;
+  const binding = options.binding ?? options.bindingType ?? options.binding_type;
+  const colorValue = String(color ?? "").toLowerCase();
+  const sideValue = String(duplex ?? "").toLowerCase();
+
+  return {
+    color:
+      typeof color === "boolean"
+        ? color
+          ? "Color"
+          : "Black & white"
+        : colorValue === "bw" || colorValue === "black_and_white"
+          ? "Black & white"
+          : colorValue === "color" || colorValue === "colour"
+            ? "Color"
+            : color || "Not specified",
+    paper: paper || "Not specified",
+    sides:
+      typeof duplex === "boolean"
+        ? duplex
+          ? "Double-sided"
+          : "Single-sided"
+        : sideValue === "true"
+          ? "Double-sided"
+          : sideValue === "false"
+            ? "Single-sided"
+            : duplex || "Not specified",
+    binding: binding ? String(binding).replaceAll("_", " ") : "None",
+  };
+}
+
+function getFilePreviewMeta(file) {
+  const rawLocation =
+    file?.fileUrl ??
+    file?.file_url ??
+    file?.url ??
+    file?.secureUrl ??
+    file?.secure_url ??
+    file?.fileLocation ??
+    file?.file_location ??
+    file?.location ??
+    file?.path ??
+    "";
+
+  const url = String(rawLocation || "").trim();
+  const isBrowserUrl = /^(https?:\/\/|blob:|data:)/i.test(url);
+  if (!isBrowserUrl) {
+    return { url: "", kind: "unavailable" };
+  }
+
+  const mime = String(file?.mimeType ?? file?.mime_type ?? "").toLowerCase();
+  const cleanUrl = url.split("?")[0].toLowerCase();
+
+  if (mime.startsWith("image/") || /\.(png|jpe?g|webp|gif|svg)$/i.test(cleanUrl)) {
+    return { url, kind: "image" };
+  }
+  if (mime === "application/pdf" || cleanUrl.endsWith(".pdf")) {
+    return { url, kind: "pdf" };
+  }
+  return { url, kind: "other" };
+}
+
+export default function ShopDashboard() {
+  const navigate = useNavigate();
+  const { shopSlug: routeSlug } = useParams();
+  const { isAuthenticated, clearToken } = useShopAuth();
+  const { theme, toggleTheme } = useTheme();
+  const darkMode = theme === "dark";
+
+  const [shopInfo, setShopInfo] = useState(null);
+  const [orders, setOrders] = useState([]);
+  const [hasMoreOrders, setHasMoreOrders] = useState(false);
+  const [loadingOlderOrders, setLoadingOlderOrders] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [dashboardError, setDashboardError] = useState("");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [dashboardLocked, setDashboardLocked] = useState(false);
+  const [passcodeConfigured, setPasscodeConfigured] = useState(false);
+  const [passcodeInput, setPasscodeInput] = useState("");
+  const [passcodeConfirm, setPasscodeConfirm] = useState("");
+  const [lockError, setLockError] = useState("");
+  const [setPasscodeOpen, setSetPasscodeOpen] = useState(false);
+  const [printerDialogOpen, setPrinterDialogOpen] = useState(false);
+  const [printerDevice, setPrinterDevice] = useState(null);
+  const [printerNotice, setPrinterNotice] = useState("");
+  const autoPrintedOrders = useRef(new Set());
+  const printerAlertedOrders = useRef(new Set());
+  const ordersRef = useRef([]);
+  const [dateScope, setDateScope] = useState("today");
+  const [selectedDate, setSelectedDate] = useState(new Date().toLocaleDateString("en-CA"));
+  const [confirmModal, setConfirmModal] = useState(null);
+  const [shopNotice, setShopNotice] = useState("");
+  const [shareDialogOpen, setShareDialogOpen] = useState(false);
+  const [shareNotice, setShareNotice] = useState("");
+  const qrContainerRef = useRef(null);
+
+  const loadDashboard = useCallback(async () => {
+    if (!isAuthenticated) {
+      clearToken();
+      navigate("/shop/login", { replace: true });
+      return;
+    }
+
+    setLoading(true);
+    setDashboardError("");
+    try {
+      const lockState = await ShopApiClient.getDashboardLockStatus();
+      setPasscodeConfigured(Boolean(lockState.passcodeConfigured));
+      if (lockState.locked) {
+        setDashboardLocked(true);
+        return;
+      }
+      setDashboardLocked(false);
+      const result = await ShopApiClient.getShopDashboard();
+      if (!result?.shop?.id) throw new Error("The server returned no shop profile.");
+      setShopInfo(result.shop);
+      setOrders(Array.isArray(result.orders) ? result.orders : []);
+      setHasMoreOrders(Boolean(result.hasMoreOrders));
+      if (routeSlug && result.shop.shopSlug && routeSlug !== result.shop.shopSlug) {
+        navigate(`/shop/${result.shop.shopSlug}/dashboard`, { replace: true });
+      }
+    } catch (error) {
+      if (error?.status === 423 || error?.code === "DASHBOARD_LOCKED") {
+        setDashboardLocked(true);
+        setLoading(false);
+        return;
+      }
+      if (error?.status === 401 || error?.status === 403) {
+        clearToken();
+        navigate("/shop/login", { replace: true });
+        return;
+      }
+      setDashboardError(error?.message || "Could not load your shop dashboard.");
+    } finally {
+      setLoading(false);
+    }
+  }, [clearToken, isAuthenticated, navigate, routeSlug]);
+
+  const loadOlderOrders = async () => {
+    if (loadingOlderOrders || !hasMoreOrders) return;
+    setLoadingOlderOrders(true);
+    try {
+      const result = await ShopApiClient.getShopDashboard(orders.length);
+      const incoming = Array.isArray(result.orders) ? result.orders : [];
+      setOrders((current) => {
+        const merged = new Map(current.map((order) => [order.id, order]));
+        for (const order of incoming) merged.set(order.id, order);
+        return [...merged.values()].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+      });
+      setHasMoreOrders(Boolean(result.hasMoreOrders));
+    } catch (error) {
+      setDashboardError(error?.message || "Could not load previous orders.");
+    } finally {
+      setLoadingOlderOrders(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadDashboard();
+  }, [loadDashboard]);
+
+  useEffect(() => {
+    if (!shopInfo) return;
+    if (!shopInfo.pricingConfigured) navigate("/shop/onboarding/account", { replace: true });
+    else if (!shopInfo.isVerified) navigate("/shop/onboarding/description", { replace: true });
+  }, [navigate, shopInfo]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !shopInfo?.id || dashboardLocked) return undefined;
+    const token = localStorage.getItem("qp_shop_token");
+    if (!token) return undefined;
+    const configuredApiUrl = (import.meta.env.VITE_API_URL || window.location.origin).trim();
+    let socketOrigin;
+    try {
+      socketOrigin = new URL(configuredApiUrl, window.location.origin).origin;
+    } catch {
+      socketOrigin = window.location.origin;
+    }
+
+    const socket = io(socketOrigin, { auth: { token, dashboardUnlock: sessionStorage.getItem("qp_dashboard_unlock") || "" }, withCredentials: false });
+    socket.on("new_order", (order) => {
+      setShopNotice(`New order received from ${order?.customerName || "a customer"}.`);
+      void loadDashboard();
+    });
+    socket.on("order_status_update", () => { void loadDashboard(); });
+    socket.on("subscription_limit_reached", () => {
+      setShopNotice("Today’s 5 free online orders have been used. Choose a subscription to continue.");
+      navigate(`/shop/${shopInfo.shopSlug}/subscription`);
+    });
+    socket.on("connect_error", () => {
+      // Dashboard polling/manual refresh remains available if realtime is offline.
+    });
+    return () => socket.disconnect();
+  }, [dashboardLocked, isAuthenticated, loadDashboard, shopInfo?.id]);
+
+  useEffect(() => { ordersRef.current = orders; }, [orders]);
+
+  useEffect(() => {
+    if (!shopInfo?.autoPrintPaid) return;
+    const readyOrders = orders.filter((order) => String(order.paymentStatus).toUpperCase() === "PAID" && normalizeOrderStatus(order) === "QUEUED");
+    for (const order of readyOrders) {
+      if (autoPrintedOrders.current.has(order.id)) continue;
+      if (!printerDevice) {
+        if (!printerAlertedOrders.current.has(order.id)) {
+          printerAlertedOrders.current.add(order.id);
+          window.alert("Printer not found. Connect a supported printer in Printer setup, then use Print files on the order.");
+        }
+      } else {
+        autoPrintedOrders.current.add(order.id);
+        printOrderFiles(order);
+      }
+    }
+  }, [orders, printerDevice, shopInfo?.autoPrintPaid]);
+
+  const handleLogout = () => {
+    clearToken();
+    navigate("/shop/login", { replace: true });
+  };
+
+  const lockDashboard = async () => {
+    setLockError("");
+    if (!passcodeConfigured) { setSetPasscodeOpen(true); return; }
+    try {
+      await ShopApiClient.lockDashboard();
+      sessionStorage.removeItem("qp_dashboard_unlock");
+      setDashboardLocked(true);
+      setPasscodeInput("");
+    } catch (error) { setLockError(error?.message || "Could not lock the dashboard."); }
+  };
+
+  const connectPrinter = async (kind) => {
+    setPrinterNotice("");
+    try {
+      const device = await requestPrinterAccess(kind);
+      const label = device?.productName || device?.name || (kind === "serial" ? "Selected serial printer" : "Selected printer");
+      setPrinterDevice({ kind, label, device });
+      setPrinterDialogOpen(false);
+      setPrinterNotice(`${label} is connected for this browser session.`);
+      if (shopInfo?.autoPrintPaid) {
+        for (const order of ordersRef.current.filter((item) => String(item.paymentStatus).toUpperCase() === "PAID" && normalizeOrderStatus(item) === "QUEUED")) {
+          if (!autoPrintedOrders.current.has(order.id)) { autoPrintedOrders.current.add(order.id); printOrderFiles(order); }
+        }
+      }
+    } catch (error) {
+      setPrinterNotice(error?.message || "Printer not found. Check the connection and try again.");
+      window.alert(error?.message || "Printer not found. Check the connection and try again.");
+    }
+  };
+
+  const unlockDashboard = async (event) => {
+    event?.preventDefault(); setLockError("");
+    try {
+      const result = await ShopApiClient.unlockDashboard(passcodeInput);
+      sessionStorage.setItem("qp_dashboard_unlock", result.unlockToken);
+      setPasscodeInput(""); setDashboardLocked(false);
+      await loadDashboard();
+    } catch (error) { setLockError(error?.message || "Passcode could not be verified."); }
+  };
+
+  const saveDashboardPasscode = async (event) => {
+    event.preventDefault(); setLockError("");
+    if (passcodeInput !== passcodeConfirm) { setLockError("The passcodes do not match."); return; }
+    try {
+      const result = await ShopApiClient.setDashboardPasscode(passcodeInput);
+      sessionStorage.setItem("qp_dashboard_unlock", result.unlockToken);
+      await ShopApiClient.lockDashboard();
+      sessionStorage.removeItem("qp_dashboard_unlock");
+      setPasscodeConfigured(true); setDashboardLocked(true); setSetPasscodeOpen(false);
+      setPasscodeInput(""); setPasscodeConfirm("");
+    } catch (error) { setLockError(error?.message || "Could not save the passcode."); }
+  };
+
+  const copyCustomerLink = async () => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard is unavailable.");
+      await navigator.clipboard.writeText(customerLink);
+      setShareNotice("Customer link copied.");
+    } catch {
+      setShareNotice("Copy is unavailable here. Select the customer link above and copy it.");
+    }
+  };
+
+  const downloadCustomerQr = () => {
+    const svg = qrContainerRef.current?.querySelector("svg");
+    if (!svg || !customerLink) return;
+    const svgText = new XMLSerializer().serializeToString(svg);
+    const objectUrl = URL.createObjectURL(new Blob([svgText], { type: "image/svg+xml;charset=utf-8" }));
+    const anchor = document.createElement("a");
+    anchor.href = objectUrl;
+    anchor.download = (shopInfo?.shopSlug || "shop") + "-qr.svg";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  };
+
+  const updateSetting = async (setting, value) => {
+    setSaving(true);
+    setDashboardError("");
+    try {
+      const result = await ShopApiClient.updateShopDashboardSettings({ [setting]: value });
+      setShopInfo((current) => ({ ...current, ...result.shop }));
+      setShopNotice("Your shop setting has been saved.");
+      setConfirmModal(null);
+    } catch (error) {
+      if (error?.status === 401 || error?.status === 403) {
+        clearToken();
+        navigate("/shop/login", { replace: true });
+        return;
+      }
+      setDashboardError(error?.message || "Could not save this setting.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmAction = () => {
+    if (!confirmModal) return;
+    const setting = confirmModal.type === "AUTOPRINT" ? "autoPrintPaid" : "isActive";
+    void updateSetting(setting, confirmModal.nextValue);
+  };
+
+  const updateOrderStatus = async (order, status) => {
+    setSaving(true);
+    setDashboardError("");
+    try {
+      const result = await ShopApiClient.updateShopOrderStatus(order.id, status);
+      const incoming = Array.isArray(result.orders) ? result.orders : [];
+      setOrders((current) => {
+        const merged = new Map(current.map((item) => [item.id, item.id === order.id ? { ...item, orderStatus: status } : item]));
+        for (const item of incoming) merged.set(item.id, item);
+        return [...merged.values()].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+      });
+      setShopNotice(status === "COMPLETED" ? "Order marked as picked up." : status === "CANCELLED" ? "Order removed from the active queue." : "Order marked as printed.");
+    } catch (error) {
+      if (error?.status === 401 || error?.status === 403) {
+        clearToken();
+        navigate("/shop/login", { replace: true });
+        return;
+      }
+      setDashboardError(error?.message || "Could not update this order.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const printCashOrder = (order) => {
+    if (String(order.paymentMethod).toUpperCase() !== "CASH" || String(order.paymentStatus).toUpperCase() !== "PAID") return;
+    const popup = window.open("", "_blank", "width=720,height=820");
+    if (!popup) { setDashboardError("Allow pop-ups to print this order."); return; }
+    const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+    const files = (order.files || []).map((file) => `<li>${escape(file.name)} — ${Number(file.pageCount) || 0} pages × ${Number(file.copies) || 1}</li>`).join("");
+    popup.document.write(`<title>Order ${escape(order.pickupCode)}</title><main style="font:16px Arial;padding:28px"><h1>Print order</h1><p>Pickup code: <b>${escape(order.pickupCode)}</b></p><p>Customer: ${escape(order.customerName)}</p><p>Total: ${escape(formatAmount(order.totalAmount))} · Cash received</p><p>Placed: ${escape(formatDateTime(order.createdAt))}</p><ul>${files}</ul><script>window.onload=()=>window.print()<\/script></main>`);
+    popup.document.close();
+  };
+
+  const markCashOrderPaid = async (order) => {
+    // Open during the user's click so popup blockers allow the receipt after payment is confirmed.
+    const receiptWindow = window.open("", "_blank", "width=720,height=820");
+    if (receiptWindow) {
+      receiptWindow.document.write("<title>Confirming payment</title><main style='font:16px Arial;padding:28px'>Confirming cash payment…</main>");
+    }
+    setSaving(true);
+    setDashboardError("");
+    try {
+      const result = await ShopApiClient.markCashOrderPaid(order.id);
+      const incoming = Array.isArray(result.orders) ? result.orders : [];
+      setOrders((current) => {
+        const merged = new Map(current.map((item) => [item.id, item.id === order.id ? { ...item, orderStatus: "QUEUED", paymentStatus: "PAID" } : item]));
+        for (const item of incoming) merged.set(item.id, item);
+        return [...merged.values()].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+      });
+      setShopNotice("Cash payment confirmed. The order slip is printing.");
+      if (receiptWindow && !receiptWindow.closed) {
+        const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+        const files = (order.files || []).map((file) => `<li>${escape(file.name)} — ${Number(file.pageCount) || 0} pages × ${Number(file.copies) || 1}</li>`).join("");
+        receiptWindow.document.write(`<title>Order ${escape(order.pickupCode)}</title><main style="font:16px Arial;padding:28px"><h1>Order receipt</h1><p>Pickup code: <b>${escape(order.pickupCode)}</b></p><p>Customer: ${escape(order.customerName)}</p><p>Total: ${escape(formatAmount(order.totalAmount))} · Cash received</p><p>Placed: ${escape(formatDateTime(order.createdAt))}</p><ul>${files}</ul><script>window.onload=()=>window.print()<\/script></main>`);
+        receiptWindow.document.close();
+      } else {
+        setDashboardError("Payment was confirmed. Allow pop-ups to print the order slip.");
+      }
+    } catch (error) {
+      receiptWindow?.close();
+      if (error?.status === 401 || error?.status === 403) {
+        clearToken();
+        navigate("/shop/login", { replace: true });
+        return;
+      }
+      setDashboardError(error?.message || "Could not confirm cash payment.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const dateOrders = useMemo(() => orders.filter((order) => {
+    const orderDate = new Date(order.createdAt);
+    if (Number.isNaN(orderDate.getTime())) return false;
+    const localDate = orderDate.toLocaleDateString("en-CA");
+    if (dateScope === "all") return true;
+    if (dateScope === "date") return localDate === selectedDate;
+    if (dateScope === "week") {
+      const start = new Date(); start.setDate(start.getDate() - 6); start.setHours(0, 0, 0, 0);
+      return orderDate >= start;
+    }
+    return localDate === new Date().toLocaleDateString("en-CA");
+  }), [dateScope, orders, selectedDate]);
+  const visibleOrders = useMemo(() => dateOrders.filter((order) =>
+    statusFilter === "ALL" || normalizeOrderStatus(order) === statusFilter
+  ), [dateOrders, statusFilter]);
+
+  const queuedCount = dateOrders.filter((order) => normalizeOrderStatus(order) === "QUEUED").length;
+  const paidRevenue = dateOrders
+    .filter((order) => String(order.paymentStatus || "").toUpperCase() === "PAID")
+    .reduce((sum, order) => sum + (Number(order.totalAmount) || 0), 0);
+  const shopName = shopInfo?.shopName || "";
+  const shopInitial = Array.from(shopName.trim())[0]?.toUpperCase() || "S";
+  const customerLink = shopInfo?.shopSlug
+    ? new URL("/shop/" + encodeURIComponent(shopInfo.shopSlug), window.location.origin).toString()
+    : "";
+
+  if (!isAuthenticated) return null;
+
+  if (dashboardLocked) {
+    return (
+      <main className="qp-page flex min-h-screen items-center justify-center p-5" style={styles.page}>
+        <form onSubmit={unlockDashboard} className="w-full max-w-sm space-y-4 rounded-2xl border p-6" style={styles.surface}>
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl text-xl" style={styles.accentSoft}>🔒</div>
+          <div className="text-center"><h1 className="text-xl font-extrabold">Dashboard locked</h1><p className="mt-1 text-sm" style={styles.secondaryText}>Enter your passcode to reopen the shop dashboard.</p></div>
+          <input autoFocus inputMode="numeric" type="password" maxLength={12} value={passcodeInput} onChange={(event) => setPasscodeInput(event.target.value.replace(/\D/g, ""))} placeholder="4–12 digit passcode" className="qp-input w-full rounded-xl border px-4 py-3 text-center text-lg tracking-[0.35em]" style={styles.border} />
+          {lockError && <p role="alert" className="rounded-xl border px-3 py-2 text-sm" style={styles.dangerSoft}>{lockError}</p>}
+          <button type="submit" disabled={passcodeInput.length < 4} className="qp-btn-primary w-full rounded-xl px-4 py-3 text-sm font-bold disabled:opacity-50">Unlock dashboard</button>
+          <button type="button" onClick={handleLogout} className="w-full rounded-xl border px-4 py-2.5 text-sm font-bold" style={styles.border}>Sign out</button>
+        </form>
+      </main>
+    );
+  }
+
+  if (loading && !shopInfo) {
+    return (
+      <main className="qp-page min-h-screen flex items-center justify-center p-6" style={styles.page}>
+        <LoadingSkeleton variant="panel" label="Loading your shop dashboard" />
+      </main>
+    );
+  }
+
+  if (!shopInfo && dashboardError) {
+    return (
+      <main className="qp-page min-h-screen flex items-center justify-center p-6" style={styles.page}>
+        <section className="w-full max-w-md rounded-2xl border p-6" style={styles.surface}>
+          <h1 className="text-xl font-extrabold">Dashboard unavailable</h1>
+          <p className="mt-2 text-sm" style={styles.secondaryText}>{dashboardError}</p>
+          <div className="mt-5 flex gap-3">
+            <button type="button" onClick={() => void loadDashboard()} className="qp-btn-primary rounded-xl px-4 py-2.5 text-sm font-bold">Try again</button>
+            <button type="button" onClick={handleLogout} className="rounded-xl border px-4 py-2.5 text-sm font-bold" style={styles.border}>Sign in again</button>
+          </div>
+        </section>
+      </main>
+    );
+  }
+
+  if (!shopInfo) return null;
+
+  const filterCount = (filterId) => filterId === "ALL"
+    ? dateOrders.length
+    : dateOrders.filter((order) => normalizeOrderStatus(order) === filterId).length;
+
+  return (
+    <div className={`qp-page min-h-screen flex flex-col transition-colors ${shopInfo?.isActive ? "" : "qp-shop-offline"}`} style={styles.page}>
+      <ShopHeader
+        title={shopName}
+        subtitle={shopInfo?.ownerName || "Shop owner"}
+        shopSlug={shopInfo?.shopSlug}
+        shopDetailsHref={`/shop/onboarding/details`}
+        compactMobile
+        highlightTitle
+        mobileStatus={
+          <span
+            className="inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-xs font-bold"
+            style={shopInfo.isActive ? styles.accentSoft : styles.dangerSoft}
+          >
+            <i
+              aria-hidden="true"
+              className={`qp-live-dot ${shopInfo.isActive ? "is-live" : "is-offline"}`}
+            />
+            {shopInfo.isActive ? "Live" : "Offline"}
+          </span>
+        }
+        mobileMenuButton={
+          <button
+            type="button"
+            aria-label="Open settings menu"
+            onClick={() => setDrawerOpen(true)}
+            className="flex h-10 w-10 flex-col items-center justify-center gap-1.5 rounded-xl border"
+            style={styles.border}
+          >
+            <span className="h-0.5 w-5 rounded bg-current" />
+            <span className="h-0.5 w-5 rounded bg-current" />
+            <span className="h-0.5 w-5 rounded bg-current" />
+          </button>
+        }
+        actions={
+          <>
+            <span
+              className="inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-[11px] font-bold"
+              style={shopInfo.isActive ? styles.accentSoft : styles.dangerSoft}
+            >
+              <i
+                aria-hidden="true"
+                className={`qp-live-dot ${shopInfo.isActive ? "is-live" : "is-offline"}`}
+              />
+              {shopInfo.isActive ? "Live" : "Offline"}
+            </span>
+            <button
+              type="button"
+              onClick={() => void lockDashboard()}
+              className="rounded-xl border px-3 py-2 text-xs font-bold"
+              style={styles.border}
+            >
+              Lock dashboard
+            </button>
+          </>
+        }
+      >
+        <button
+          type="button"
+          aria-label="Open settings"
+          onClick={() => setDrawerOpen(true)}
+          className="rounded-xl border px-3 py-2 text-xs font-bold"
+          style={styles.mutedSurface}
+        >
+          Settings
+        </button>
+      </ShopHeader>
+
+      <main className="mx-auto w-full max-w-6xl flex-1 space-y-6 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+        {dashboardError && (
+          <div role="alert" className="flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-sm" style={styles.dangerSoft}>
+            <span>{dashboardError}</span>
+            <button type="button" onClick={() => void loadDashboard()} className="shrink-0 font-bold underline">Retry</button>
+          </div>
+        )}
+        {shopNotice && (
+          <div className="flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-sm" style={styles.accentSoft}>
+            <span>{shopNotice}</span>
+            <button type="button" onClick={() => setShopNotice("")} className="shrink-0 font-bold underline">Dismiss</button>
+          </div>
+        )}
+
+        {!shopInfo.isSubscribed && (
+          <div role="status" className="flex flex-col gap-3 rounded-2xl border px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between" style={styles.dangerSoft}>
+            <span><strong>Free orders today: {Math.min(shopInfo.freeOrdersUsed || 0, shopInfo.freeOrderLimit || 5)} of {shopInfo.freeOrderLimit || 5}.</strong> Subscribe to receive unlimited online print orders.</span>
+            <button type="button" onClick={() => navigate(`/shop/${shopInfo.shopSlug}/subscription`)} className="shrink-0 rounded-lg border px-3 py-2 text-xs font-extrabold" style={styles.dangerSoft}>View plans</button>
+          </div>
+        )}
+        {!shopInfo.bankDetailsAdded && (
+          <div className="flex flex-col gap-2 rounded-2xl border px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between" style={styles.dangerSoft}>
+            <span><strong>One step left to receive online payments.</strong> Add your bank or UPI payout details.</span>
+            <button type="button" onClick={() => navigate("/shop/onboarding/account")} className="shrink-0 font-bold underline">Add payment details</button>
+          </div>
+        )}
+
+        <section className="rounded-2xl border p-5 sm:p-6" style={styles.surface}>
+          <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-widest" style={styles.accentText}>Shop dashboard</p>
+              <h2 className="mt-1 text-2xl font-extrabold tracking-tight sm:text-3xl">Print order queue</h2>
+              <p className="mt-2 max-w-2xl text-sm" style={styles.secondaryText}>Review incoming orders, check payment status, and update their progress.</p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2 lg:min-w-[440px]">
+              <SettingToggle
+                title="Auto-print preference"
+                description={shopInfo.autoPrintPaid ? "Open the browser print dialog for paid orders while this dashboard is open" : "Print paid orders manually from the order list"}
+                checked={Boolean(shopInfo.autoPrintPaid)}
+                disabled={saving}
+                onClick={() => {
+                  if (!shopInfo.bankDetailsAdded && !shopInfo.autoPrintPaid) {
+                    setDashboardError("Add bank or UPI payment details first, then enable auto-print.");
+                    navigate("/shop/onboarding/account");
+                    return;
+                  }
+                  setConfirmModal({ type: "AUTOPRINT", nextValue: !shopInfo.autoPrintPaid });
+                }}
+                accent="secondary"
+              />
+              <SettingToggle
+                title="Accept online orders"
+                description={shopInfo.isActive ? "Your shop is visible to customers" : "Your shop is hidden from new customers"}
+                checked={Boolean(shopInfo.isActive)}
+                disabled={saving}
+                onClick={() => setConfirmModal({ type: "SHOP_STATUS", nextValue: !shopInfo.isActive })}
+              />
+            </div>
+          </div>
+          <div className="mt-4 flex flex-col gap-2 rounded-xl border p-3 sm:flex-row sm:items-center sm:justify-between" style={styles.mutedSurface}>
+            <div><p className="text-sm font-bold">Printer: {printerDevice?.label || "Not found"}</p><p className="text-xs" style={styles.mutedText}>{printerNotice || "Automatic browser printing still requires the browser print dialog. Silent printing needs a locally installed print agent or kiosk browser."}</p></div>
+            <button type="button" onClick={() => setPrinterDialogOpen(true)} className="shrink-0 rounded-xl border px-3 py-2 text-xs font-bold" style={styles.border}>Find printer</button>
+          </div>
+        </section>
+
+        <section className="grid gap-4 sm:grid-cols-3" aria-label="Shop order summary">
+          <StatCard label="Ready to print (loaded)" value={`${queuedCount} ${queuedCount === 1 ? "order" : "orders"}`} />
+          <StatCard label="Orders loaded" value={`${orders.length.toLocaleString("en-IN")}${hasMoreOrders ? "+" : ""}`} />
+          <StatCard label="Paid in loaded orders" value={formatAmount(paidRevenue)} accent />
+        </section>
+
+        <section className="space-y-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <h2 className="text-xl font-extrabold">Recent orders</h2>
+              <p className="mt-1 text-sm" style={styles.mutedText}>Recent orders load first. Load older orders to search farther back.</p>
+            </div>
+            <button type="button" onClick={() => void loadDashboard()} disabled={loading} className="self-start rounded-xl border px-3 py-2 text-sm font-bold disabled:opacity-50 sm:self-auto" style={styles.border}>
+              {loading ? "Refreshing…" : "Refresh orders"}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2" aria-label="Choose order date range">
+            <span className="text-xs font-bold" style={styles.mutedText}>Show:</span>
+            {[{ id: "today", label: "Today" }, { id: "week", label: "Last 7 days" }, { id: "date", label: "Choose date" }, { id: "all", label: "All dates" }].map((item) => <button key={item.id} type="button" onClick={() => setDateScope(item.id)} className="rounded-xl border px-3 py-2 text-xs font-bold" style={dateScope === item.id ? styles.primary : styles.surface}>{item.label}</button>)}
+            {dateScope === "date" && <input type="date" value={selectedDate} onChange={(event) => setSelectedDate(event.target.value)} className="qp-input rounded-xl border px-3 py-2 text-xs" aria-label="Order date" />}
+          </div>
+
+          <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter orders">
+            {FILTERS.map((filter) => {
+              const selected = statusFilter === filter.id;
+              return (
+                <button key={filter.id} type="button" role="tab" aria-selected={selected} onClick={() => setStatusFilter(filter.id)} className="rounded-xl border px-3 py-2 text-xs font-bold sm:text-sm" style={selected ? { ...styles.primary, borderColor: "var(--bg-accent)" } : { ...styles.surface, boxShadow: "none" }}>
+                  {filter.label} <span className="ml-1 opacity-75">{filterCount(filter.id)}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {loading && shopInfo && <p className="rounded-2xl border p-4 text-sm" style={{ ...styles.surface, ...styles.mutedText }}>Refreshing shop data…</p>}
+          {visibleOrders.length === 0 ? (
+            <div className="rounded-2xl border p-8 text-center sm:p-12" style={styles.surface}>
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl text-xl" style={styles.accentSoft}>✓</div>
+              <h3 className="mt-4 text-lg font-extrabold">{orders.length === 0 ? "No orders yet" : "No orders in this view"}</h3>
+              <p className="mx-auto mt-2 max-w-md text-sm" style={styles.mutedText}>{orders.length === 0 ? "New customer orders will appear here when they are saved for this shop." : "Choose another status filter to see more orders."}</p>
+            </div>
+          ) : (
+            <div className="qp-orders-list space-y-4">
+              {visibleOrders.map((order) => (
+                <OrderCard key={order.id} order={order} disabled={saving} onUpdateStatus={updateOrderStatus} onMarkCashPaid={markCashOrderPaid} onPrint={printCashOrder} onPrintFiles={printOrderFiles} />
+              ))}
+            </div>
+          )}
+          {hasMoreOrders && <button type="button" onClick={() => void loadOlderOrders()} disabled={loadingOlderOrders} className="w-full rounded-xl border px-4 py-3 text-sm font-bold disabled:opacity-50" style={styles.border}>{loadingOlderOrders ? "Loading previous orders…" : "Load previous orders"}</button>}
+        </section>
+      </main>
+
+      {drawerOpen && (
+        <div className="fixed inset-0 z-40 flex">
+          <button type="button" aria-label="Close settings" className="fixed inset-0" style={styles.overlay} onClick={() => setDrawerOpen(false)} />
+          <aside className="relative z-50 flex h-full w-80 max-w-[85vw] flex-col justify-between overflow-y-auto border-r p-5" style={{ ...styles.surface, boxShadow: "var(--shadow-card)" }}>
+            <div className="space-y-6">
+              <div className="flex items-center justify-between border-b pb-4" style={styles.border}>
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl font-extrabold" style={styles.primary}>{shopInitial}</div>
+                  <h2 className="truncate font-extrabold">{shopName}</h2>
+                </div>
+                <button type="button" onClick={() => setDrawerOpen(false)} aria-label="Close" className="rounded-lg border px-2 py-1" style={styles.border}>×</button>
+              </div>
+              <nav className="space-y-2" aria-label="Shop settings">
+                <p className="px-2 text-xs font-bold uppercase tracking-wider" style={styles.mutedText}>Shop setup</p>
+                <DrawerLink icon={<PricingIcon />} label="Pricing & options" onClick={() => { setDrawerOpen(false); navigate("/shop/onboarding/description"); }} />
+                <DrawerLink icon={<BankAccountIcon />} label="Payment account" onClick={() => { setDrawerOpen(false); navigate("/shop/onboarding/account"); }} />
+                <DrawerLink icon={<EditShopIcon />} label="Shop details" onClick={() => { setDrawerOpen(false); navigate("/shop/onboarding/details"); }} />
+                <DrawerLink icon={<QrCodeIcon />} label="QR code & customer link" onClick={() => { setDrawerOpen(false); setShareNotice(""); setShareDialogOpen(true); }} />
+              </nav>
+              <section className="space-y-3 border-t pt-4" style={styles.border}>
+                <p className="px-2 text-xs font-bold uppercase tracking-wider" style={styles.mutedText}>Appearance</p>
+                <div className="flex items-center justify-between rounded-xl border px-3 py-2" style={styles.border}>
+                  <span className="text-sm font-semibold">{darkMode ? "Dark mode" : "Light mode"}</span>
+                  <button type="button" onClick={toggleTheme} className="qp-btn-primary inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-bold">{darkMode ? <SunIcon /> : <MoonIcon />}{darkMode ? "Light mode" : "Dark mode"}</button>
+                </div>
+              </section>
+            </div>
+            <button type="button" onClick={handleLogout} className="mt-8 w-full rounded-xl border px-4 py-3 text-sm font-bold" style={styles.dangerSoft}>Sign out of shop</button>
+          </aside>
+        </div>
+      )}
+
+      {shareDialogOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={styles.overlay} role="dialog" aria-modal="true" aria-labelledby="share-shop-title">
+          <section className="w-full max-w-md space-y-5 rounded-2xl border p-6" style={styles.surface}>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="share-shop-title" className="text-lg font-extrabold">Share your shop</h2>
+                <p className="mt-1 text-sm" style={styles.secondaryText}>Customers can scan this code to open your public shop page.</p>
+              </div>
+              <button type="button" onClick={() => setShareDialogOpen(false)} aria-label="Close" className="rounded-lg border px-2 py-1" style={styles.border}>×</button>
+            </div>
+            <div ref={qrContainerRef} className="mx-auto flex w-fit rounded-2xl border bg-white p-4" style={styles.border}>
+              {customerLink && <QRCodeSVG value={customerLink} size={240} level="Q" marginSize={4} title={"QR code for " + shopName} />}
+            </div>
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-bold uppercase tracking-wider" style={styles.mutedText}>Customer link</span>
+              <input readOnly value={customerLink} onFocus={(event) => event.target.select()} className="qp-input w-full rounded-xl border px-3.5 py-2.5 text-sm" aria-label="Customer shop link" />
+            </label>
+            {(window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") && (
+              <p className="rounded-xl border px-3.5 py-2.5 text-xs" style={styles.secondarySoft}>This is a local development link. Customers on other devices need your deployed public URL.</p>
+            )}
+            {shareNotice && <p role="status" className="rounded-xl border px-3.5 py-2.5 text-sm" style={styles.accentSoft}>{shareNotice}</p>}
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button type="button" onClick={() => setShareDialogOpen(false)} className="rounded-xl border px-4 py-2.5 text-sm font-bold" style={styles.border}>Close</button>
+              <button type="button" onClick={downloadCustomerQr} className="rounded-xl border px-4 py-2.5 text-sm font-bold" style={styles.border}>Download QR (SVG)</button>
+              <button type="button" onClick={() => void copyCustomerLink()} className="qp-btn-primary rounded-xl px-4 py-2.5 text-sm font-bold">Copy link</button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {confirmModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={styles.overlay} role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+          <div className="w-full max-w-md space-y-4 rounded-2xl border p-6" style={styles.surface}>
+            <h2 id="confirm-title" className="text-lg font-extrabold">{confirmModal.type === "AUTOPRINT" ? "Update auto-print preference?" : confirmModal.nextValue ? "Accept online orders?" : "Pause online orders?"}</h2>
+            <p className="text-sm leading-relaxed" style={styles.secondaryText}>{confirmModal.type === "AUTOPRINT" ? "This preference will be saved to your shop settings." : confirmModal.nextValue ? "Your shop will be available to customers for new online orders." : "Your shop will stop appearing for new online orders. Existing orders will remain in the queue."}</p>
+            <div className="flex justify-end gap-3 pt-2">
+              <button type="button" disabled={saving} onClick={() => setConfirmModal(null)} className="rounded-xl border px-4 py-2.5 text-sm font-bold disabled:opacity-50" style={styles.border}>Cancel</button>
+              <button type="button" disabled={saving} onClick={handleConfirmAction} className="qp-btn-primary rounded-xl px-4 py-2.5 text-sm font-bold disabled:opacity-50">{saving ? "Saving…" : "Save setting"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {setPasscodeOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4" style={styles.overlay} role="dialog" aria-modal="true" aria-labelledby="set-dashboard-passcode-title">
+          <form onSubmit={saveDashboardPasscode} className="w-full max-w-sm space-y-4 rounded-2xl border p-6" style={styles.surface}>
+            <div><h2 id="set-dashboard-passcode-title" className="text-lg font-extrabold">Set a dashboard passcode</h2><p className="mt-1 text-sm" style={styles.secondaryText}>Use 4 to 12 digits. The passcode is encrypted before it is stored.</p></div>
+            <input inputMode="numeric" type="password" maxLength={12} value={passcodeInput} onChange={(event) => setPasscodeInput(event.target.value.replace(/\D/g, ""))} placeholder="New passcode" className="qp-input w-full rounded-xl border px-4 py-3 text-center tracking-[0.3em]" style={styles.border} />
+            <input inputMode="numeric" type="password" maxLength={12} value={passcodeConfirm} onChange={(event) => setPasscodeConfirm(event.target.value.replace(/\D/g, ""))} placeholder="Confirm passcode" className="qp-input w-full rounded-xl border px-4 py-3 text-center tracking-[0.3em]" style={styles.border} />
+            {lockError && <p role="alert" className="rounded-xl border px-3 py-2 text-sm" style={styles.dangerSoft}>{lockError}</p>}
+            <div className="flex justify-end gap-2"><button type="button" onClick={() => { setSetPasscodeOpen(false); setPasscodeInput(""); setPasscodeConfirm(""); setLockError(""); }} className="rounded-xl border px-4 py-2.5 text-sm font-bold" style={styles.border}>Cancel</button><button type="submit" disabled={passcodeInput.length < 4 || passcodeInput !== passcodeConfirm} className="qp-btn-primary rounded-xl px-4 py-2.5 text-sm font-bold disabled:opacity-50">Save and lock</button></div>
+          </form>
+        </div>
+      )}
+      {printerDialogOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4" style={styles.overlay} role="dialog" aria-modal="true" aria-labelledby="printer-dialog-title">
+          <section className="w-full max-w-md space-y-4 rounded-2xl border p-6" style={styles.surface}>
+            <div><h2 id="printer-dialog-title" className="text-lg font-extrabold">Find a printer</h2><p className="mt-1 text-sm" style={styles.secondaryText}>Choose how it is connected. Browser hardware access works only on HTTPS or localhost.</p></div>
+            {[["usb", "USB cable"], ["bluetooth", "Bluetooth LE"], ["serial", "USB or serial port"]].map(([kind, label]) => <button key={kind} type="button" disabled={!browserCanRequestPrinter(kind)} onClick={() => void connectPrinter(kind)} className="w-full rounded-xl border px-4 py-3 text-left text-sm font-bold disabled:opacity-40" style={styles.border}>{label}{!browserCanRequestPrinter(kind) && <span className="ml-2 text-xs font-normal" style={styles.mutedText}>Unavailable in this browser</span>}</button>)}
+            <p className="text-xs" style={styles.mutedText}>Most Bluetooth Classic printers and printers installed through the operating system cannot be listed by a web page. The normal print dialog remains available for those printers.</p>
+            <div className="flex justify-end"><button type="button" onClick={() => setPrinterDialogOpen(false)} className="rounded-xl border px-4 py-2.5 text-sm font-bold" style={styles.border}>Close</button></div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SettingToggle({ title, description, checked, disabled, onClick, accent = "primary" }) {
+  const backgroundColor = checked
+    ? (accent === "secondary" ? "var(--bg-secondary)" : "var(--bg-accent)")
+    : "var(--border-strong)";
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-2xl border p-3.5" style={styles.mutedSurface}>
+      <div className="min-w-0">
+        <p className="truncate text-sm font-extrabold">{title}</p>
+        <p className="mt-1 text-[11px] leading-4" style={styles.mutedText}>{description}</p>
+      </div>
+      <button type="button" role="switch" aria-checked={checked} aria-label={title} disabled={disabled} onClick={onClick} className="relative inline-flex h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-50" style={{ backgroundColor }}>
+        <span className="absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-transform" style={{ transform: checked ? "translateX(1.5rem)" : "translateX(0.125rem)" }} />
+      </button>
+    </div>
+  );
+}
+
+function StatCard({ label, value, accent = false }) {
+  return (
+    <div className="rounded-2xl border p-4" style={styles.surface}>
+      <p className="text-xs font-bold uppercase tracking-wider" style={styles.mutedText}>{label}</p>
+      <p className="mt-2 text-2xl font-extrabold" style={accent ? styles.accentText : undefined}>{value}</p>
+    </div>
+  );
+}
+
+function OrderCard({ order, disabled, onUpdateStatus, onMarkCashPaid, onPrint, onPrintFiles }) {
+  const [previewFile, setPreviewFile] = useState(null);
+
+  const paymentStatus = String(order.paymentStatus || "UNKNOWN").toUpperCase();
+  const paymentMethod = String(order.paymentMethod || "").toUpperCase();
+  const paid = paymentStatus === "PAID";
+  const status = normalizeOrderStatus(order);
+  const files = Array.isArray(order.files) ? order.files : [];
+  const totalPages = files.reduce(
+    (sum, file) =>
+      sum + (Number(file.pageCount ?? file.page_count) || 0) * (Number(file.copies) || 1),
+    0
+  );
+  const badgeStyle = paid ? styles.accentSoft : styles.secondarySoft;
+  const canRemove = status !== "PRINTED" && status !== "CANCELLED";
+
+  const handleRemoveOrder = () => {
+    if (window.confirm("Remove this unprinted order from the active queue?")) {
+      onUpdateStatus(order, "CANCELLED");
+    }
+  };
+
+  return (
+    <article className="space-y-3 rounded-xl border p-3.5 sm:p-4" style={styles.surface}>
+      <header
+        className="flex flex-col justify-between gap-2 border-b pb-3 sm:flex-row sm:items-center"
+        style={styles.border}
+      >
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <h3 className="truncate text-sm font-extrabold sm:text-base">
+              {order.customerName || "Customer"}
+            </h3>
+            <span
+              className="rounded-md border px-2 py-0.5 text-[11px] font-bold"
+              style={styles.mutedSurface}
+            >
+              #{String(order.id).slice(0, 8)}
+            </span>
+            {order.pickupCode && (
+              <span
+                className="rounded-md border px-2 py-0.5 text-[11px] font-bold"
+                style={styles.accentSoft}
+              >
+                Pickup {order.pickupCode}
+              </span>
+            )}
+          </div>
+          <p className="text-xs" style={styles.mutedText}>
+            Placed {formatDateTime(order.createdAt)} · {status.replaceAll("_", " ")}
+            {order.customerEmail && (
+              <>
+                {" · "}
+                <span className="break-all font-semibold">{order.customerEmail}</span>
+              </>
+            )}
+          </p>
+        </div>
+
+        <div className="flex shrink-0 items-center justify-between gap-2 sm:justify-end">
+          <span
+            className="rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold"
+            style={badgeStyle}
+          >
+            {paymentMethod === "CASH" && !paid ? "CASH DUE" : paymentStatus.replaceAll("_", " ")}
+          </span>
+          <span className="text-base font-extrabold">{formatAmount(order.totalAmount)}</span>
+        </div>
+      </header>
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+        <span>
+          <span style={styles.mutedText}>Files: </span>
+          <strong>{files.length}</strong>
+        </span>
+        <span>
+          <span style={styles.mutedText}>Total pages: </span>
+          <strong>{totalPages}</strong>
+        </span>
+        <span>
+          <span style={styles.mutedText}>Payment: </span>
+          <strong>{order.paymentMethod || "Not specified"}</strong>
+        </span>
+      </div>
+
+      {files.length === 0 ? (
+        <p
+          className="rounded-lg border px-3 py-2 text-xs"
+          style={{ ...styles.mutedSurface, ...styles.mutedText }}
+        >
+          No file details were saved for this order.
+        </p>
+      ) : (
+        <ul className="divide-y rounded-lg border" style={{ ...styles.surface, ...styles.border }}>
+          {files.map((file, index) => {
+            const options = getPrintOptions(file);
+            const pageCount = Number(file.pageCount ?? file.page_count);
+            const copies = Number(file.copies) || 1;
+            const pagesLabel =
+              Number.isFinite(pageCount) && pageCount > 0
+                ? `${pageCount} ${pageCount === 1 ? "page" : "pages"}`
+                : "Pages N/A";
+            const copiesLabel = `${copies} ${copies === 1 ? "copy" : "copies"}`;
+            const settingsLine = [
+              pagesLabel,
+              copiesLabel,
+              options.color,
+              options.paper,
+              options.sides,
+              options.binding,
+            ]
+              .filter(Boolean)
+              .join(" · ");
+
+            const fileName = file.name || file.fileName || file.file_name || "Unnamed file";
+            const previewMeta = getFilePreviewMeta(file);
+
+            return (
+              <li key={file.id || `${order.id}-${index}`} className="space-y-1 px-3 py-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-xs font-bold"
+                      style={styles.accentSoft}
+                      aria-hidden="true"
+                    >
+                      ▤
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-extrabold sm:text-sm">{fileName}</p>
+                      <p className="text-[11px]" style={styles.mutedText}>
+                        {file.mimeType || file.mime_type || "Type unavailable"} ·{" "}
+                        {formatBytes(file.sizeBytes ?? file.file_size_bytes)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    {previewMeta.url ? (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewFile({ name: fileName, ...previewMeta })}
+                        className="rounded-md border px-2 py-1 text-[11px] font-bold"
+                        style={styles.accentSoft}
+                      >
+                        Preview
+                      </button>
+                    ) : (
+                      <span
+                        className="rounded-md border px-2 py-1 text-[11px] font-semibold"
+                        style={{ ...styles.mutedSurface, ...styles.mutedText }}
+                      >
+                        No preview
+                      </span>
+                    )}
+                    <span className="text-xs font-extrabold sm:text-sm">
+                      {formatAmount(file.lineAmount ?? file.line_amount)}
+                    </span>
+                  </div>
+                </div>
+
+                <p className="pl-9 text-xs font-medium" style={styles.mutedText}>
+                  {settingsLine}
+                </p>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {paid && status !== "COMPLETED" && status !== "CANCELLED" && (
+        <footer
+          className="flex flex-wrap items-center justify-end gap-2 border-t pt-2.5"
+          style={styles.border}
+        >
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onPrintFiles(order)}
+            className="rounded-lg border px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"
+            style={styles.border}
+          >
+            Print files
+          </button>
+          {paymentMethod === "CASH" && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => onPrint(order)}
+              className="rounded-lg border px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"
+              style={styles.border}
+            >
+              Print order slip
+            </button>
+          )}
+          {canRemove && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={handleRemoveOrder}
+              className="rounded-lg border px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"
+              style={styles.dangerSoft}
+            >
+              Remove order
+            </button>
+          )}
+          {status !== "PRINTED" && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => onUpdateStatus(order, "PRINTED")}
+              className="qp-btn-primary rounded-lg px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Mark printed
+            </button>
+          )}
+          {status === "PRINTED" && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => onUpdateStatus(order, "COMPLETED")}
+              className="rounded-lg border px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"
+              style={styles.secondarySoft}
+            >
+              Mark picked up
+            </button>
+          )}
+        </footer>
+      )}
+
+      {!paid && paymentMethod === "CASH" && status !== "CANCELLED" && (
+        <footer
+          className="flex flex-wrap items-center justify-end gap-2 border-t pt-2.5"
+          style={styles.border}
+        >
+          {canRemove && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={handleRemoveOrder}
+              className="rounded-lg border px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"
+              style={styles.dangerSoft}
+            >
+              Remove order
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onMarkCashPaid(order)}
+            className="qp-btn-secondary rounded-lg px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Confirm cash & print slip
+          </button>
+        </footer>
+      )}
+
+      {previewFile && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center p-4"
+          style={styles.overlay}
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Preview ${previewFile.name}`}
+          onClick={() => setPreviewFile(null)}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border"
+            style={styles.surface}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div
+              className="flex items-center justify-between gap-3 border-b px-4 py-3"
+              style={styles.border}
+            >
+              <p className="truncate text-sm font-extrabold">{previewFile.name}</p>
+              <div className="flex shrink-0 items-center gap-2">
+                <a
+                  href={previewFile.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rounded-lg border px-3 py-1.5 text-xs font-bold"
+                  style={styles.border}
+                >
+                  Open in new tab
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewFile(null)}
+                  className="rounded-lg border px-2.5 py-1 text-xs font-bold"
+                  style={styles.border}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-auto p-3" style={styles.mutedSurface}>
+              {previewFile.kind === "image" && (
+                <img
+                  src={previewFile.url}
+                  alt={previewFile.name}
+                  className="mx-auto max-h-[72vh] rounded-lg object-contain"
+                />
+              )}
+              {previewFile.kind === "pdf" && (
+                <iframe
+                  src={previewFile.url}
+                  title={previewFile.name}
+                  className="h-[72vh] w-full rounded-lg border"
+                  style={styles.border}
+                />
+              )}
+              {previewFile.kind === "other" && (
+                <div className="space-y-2 py-10 text-center text-sm">
+                  <p className="font-bold">Inline preview is not available for this file format.</p>
+                  <p className="text-xs" style={styles.mutedText}>
+                    Use &ldquo;Open in new tab&rdquo; above to view or download the file.
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </article>
+  );
+}
+
+function DrawerLink({ icon, label, onClick }) {
+  return (
+    <button type="button" onClick={onClick} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold transition-colors hover:bg-[var(--bg-surface-hover)]">
+      <span className="shrink-0" style={styles.accentText}>{icon}</span>
+      <span>{label}</span>
+    </button>
+  );
+}
+
+
+

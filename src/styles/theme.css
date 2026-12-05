@@ -1,0 +1,222 @@
+/* src/styles/theme.css */
+:root,
+[data-theme="light"] {
+  --bg-page: #f6f8f7;
+  --bg-surface: #ffffff;
+  --bg-surface-muted: #eef3f0;
+  --bg-surface-hover: #f4f7f5;
+
+  --bg-accent: #0f5c45;
+  --bg-accent-hover: #0b4735;
+  --bg-accent-soft: #e6f3ee;
+
+  --bg-secondary: #f28c28;
+  --bg-secondary-hover: #d97719;
+  --bg-secondary-soft: #fff3e6;
+
+  --bg-danger-soft: #fff1f2;
+
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --text-accent: #0f5c45;
+  --text-secondary-accent: #c96a0e;
+  --text-on-accent: #ffffff;
+  --text-on-secondary: #ffffff;
+  --text-danger: #e11d48;
+
+  --border-subtle: #dde5e0;
+  --border-strong: #c2cfc7;
+  --border-accent: #0f5c45;
+  --border-secondary: #f28c28;
+  --ring-accent: rgba(15, 92, 69, 0.2);
+
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-sticky: 0 -4px 16px rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="dark"] {
+  --bg-page: #070d0b;
+  --bg-surface: #0e1714;
+  --bg-surface-muted: #16221e;
+  --bg-surface-hover: #121d19;
+
+  --bg-accent: #0f5c45;
+  --bg-accent-hover: #157558;
+  --bg-accent-soft: rgba(15, 92, 69, 0.24);
+
+  --bg-secondary: #f28c28;
+  --bg-secondary-hover: #ff9c3d;
+  --bg-secondary-soft: rgba(242, 140, 40, 0.18);
+
+  --bg-danger-soft: rgba(244, 63, 94, 0.14);
+
+  --text-primary: #f4f7f5;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --text-accent: #34d399;
+  --text-secondary-accent: #f28c28;
+  --text-on-accent: #ffffff;
+  --text-on-secondary: #ffffff;
+  --text-danger: #fb7185;
+
+  --border-subtle: #1e2d27;
+  --border-strong: #2f453d;
+  --border-accent: #10b981;
+  --border-secondary: #f28c28;
+  --ring-accent: rgba(16, 185, 129, 0.25);
+
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.45);
+  --shadow-sticky: 0 -6px 20px rgba(0, 0, 0, 0.55);
+}
+
+.qp-shop-header button {
+  color: var(--text-primary) !important;
+  font-size: 0.75rem !important;
+  line-height: 1rem !important;
+  white-space: nowrap;
+  min-height: 40px;
+}
+
+.qp-shop-header > div > div:last-child {
+  min-width: max-content;
+}
+
+/* Hide vertical scrollbars globally while keeping scroll behavior clean */
+html,
+body {
+  scrollbar-width: none;
+  /* Firefox */
+  -ms-overflow-style: none;
+  /* Legacy Edge */
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
+  display: none;
+  /* Chrome, Edge, Safari, Opera */
+}
+
+body {
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.qp-page {
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+}
+
+.qp-card {
+  background-color: var(--bg-surface);
+  border-color: var(--border-subtle);
+  box-shadow: var(--shadow-card);
+}
+
+.qp-muted-box {
+  background-color: var(--bg-surface-muted);
+  border-color: var(--border-subtle);
+}
+
+.qp-input {
+  background-color: var(--bg-surface-muted);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+
+.qp-input:focus {
+  background-color: var(--bg-surface);
+  border-color: var(--border-accent);
+  box-shadow: 0 0 0 3px var(--ring-accent);
+  outline: none;
+}
+
+.qp-btn-primary {
+  background-color: var(--bg-accent);
+  color: var(--text-on-accent);
+}
+
+.qp-btn-primary:hover:not(:disabled) {
+  background-color: var(--bg-accent-hover);
+}
+
+.qp-btn-secondary {
+  background-color: var(--bg-secondary);
+  color: var(--text-on-secondary);
+}
+
+.qp-btn-secondary:hover:not(:disabled) {
+  background-color: var(--bg-secondary-hover);
+}
+
+/* Social buttons grid: stacked on narrow screens, 2 columns from 640px+ */
+.qp-social-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+@media (min-width: 640px) {
+  .qp-social-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* .qp-login-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  max-width: 28rem;
+  min-height: 520px;
+}
+
+.qp-login-slider {
+  display: none;
+} */
+
+
+
+
+.qp-login-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  width: 100%;
+  max-width: 28rem;
+  height: 560px;
+  max-height: calc(100dvh - 6rem);
+}
+
+.qp-login-slider {
+  display: none;
+}
+
+@media (min-width: 1024px) {
+  .qp-login-split {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+    max-width: 64rem;
+    height: 560px;
+    max-height: calc(100dvh - 6rem);
+  }
+
+  .qp-login-slider {
+    display: flex;
+    height: 100%;
+    min-height: 0;
+  }
+}
+
+.qp-login-form-col {
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.qp-login-form-col::-webkit-scrollbar {
+  display: none;
+}
