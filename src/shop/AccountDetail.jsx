@@ -29,6 +29,7 @@ export default function AccountDetail() {
   const navigate = useNavigate();
   const { user, isAuthenticated, clearToken } = useShopAuth();
   const shopSlug = user?.shopSlug || "";
+  const shopName = user?.shopName || "";
   const [account, setAccount] = useState(EMPTY_ACCOUNT);
   const [savedAccount, setSavedAccount] = useState(EMPTY_ACCOUNT);
   const [accountNumber, setAccountNumber] = useState("");
@@ -200,11 +201,12 @@ export default function AccountDetail() {
 
   return (
     <div className="qp-page flex min-h-screen flex-col" style={themeStyles.page}>
-      <ShopHeader title="Online payment setup" subtitle={`Step 1 of 3 · /${shopSlug}`} shopSlug={shopSlug} />
-
+      <ShopHeader title={shopName} subtitle={` Account Details`} shopSlug={shopSlug}
+              actions={<button type="button" onClick={() => navigate(`/shop/${shopSlug}/dashboard`)} className="rounded-xl border px-3 py-2 text-xs font-bold" style={themeStyles.border}>Dashboard</button>} />
+      
       <main className="mx-auto w-full max-w-2xl flex-1 px-4 py-7 sm:px-6 sm:py-9">
         <div className="mb-6">
-          <p className="mb-2 inline-flex rounded-full border px-3 py-1 text-xs font-bold uppercase tracking-widest" style={themeStyles.secondarySoft}>Step 1 of 3 · Account</p>
+          <p className="mb-2 inline-flex rounded-full border px-3 py-1 text-xs font-bold uppercase tracking-widest" style={themeStyles.secondarySoft}>Step 2 of 3 · Account Setup</p>
           <h1 className="mt-1 text-2xl font-extrabold tracking-tight sm:text-3xl">Payment account details</h1>
           <p className="mt-2 text-sm" style={themeStyles.secondary}>Add a UPI ID or bank account for customer payments. Account numbers are encrypted before they are saved.</p>
         </div>

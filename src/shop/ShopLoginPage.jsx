@@ -9,7 +9,7 @@ const facebookAppId = import.meta.env.VITE_FACEBOOK_APP_ID || "";
 const facebookGraphVersion = import.meta.env.VITE_FACEBOOK_GRAPH_VERSION || "v27.0";
 const COOLDOWN_SECONDS = 30;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
+const themeStyles = { secondarySoft: { backgroundColor: "var(--bg-secondary-soft)", borderColor: "var(--border-secondary)", color: "var(--text-secondary-accent)" }, }
 const FEATURE_SLIDES = [
   {
     badge: "What We Provide",
@@ -673,7 +673,7 @@ export default function ShopLoginPage({
             <div className="space-y-6">
               <div >
 
-                {pendingSetup && <p className="text-xs font-bold uppercase tracking-widest" style={{ color: "var(--text-accent)" }}>Shop setup · Step 1 of 3 · Register your shop</p>}
+                {pendingSetup && <p className="mb-2 inline-flex rounded-full border px-3 py-1 text-xs font-bold uppercase tracking-widest" style={themeStyles.secondarySoft}>Step 1 of 3 · REGISTER SHOP</p>}
 
                 <h1
                   className="mt-3 text-2xl font-extrabold tracking-tight sm:text-3xl"

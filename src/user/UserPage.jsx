@@ -1,3 +1,4 @@
+import SiteFooter from "../components/SiteFooter.jsx";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { io } from "socket.io-client";
@@ -342,38 +343,50 @@ export default function UserPage() {
     <div className="qp-page qp-customer-order min-h-screen flex flex-col">
       {/* Top Header */}
       <header
-        className="sticky top-0 z-20 backdrop-blur border-b"
+        className="sticky top-0 z-20 border-b backdrop-blur"
         style={{
           backgroundColor: "var(--bg-surface)",
           borderColor: "var(--border-subtle)",
         }}
       >
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="qp-btn-primary h-9 w-9 shrink-0 rounded-xl font-bold flex items-center justify-center shadow-sm">
-              P
-            </div>
-            <div className="truncate">
-              <span className="font-bold text-base sm:text-lg tracking-tight">
-                {shop.shopName}
-              </span>
-              <span
-                className="hidden sm:inline-block ml-2 text-xs font-medium px-2 py-0.5 rounded-full"
-                style={{
-                  backgroundColor: "var(--bg-accent-soft)",
-                  color: "var(--text-accent)",
-                }}
-              >
-                Managed by {shop?.ownerName}
-              </span>
-            </div>
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span
+              className="qp-btn-primary flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-sm font-extrabold uppercase shadow-xs"
+              aria-hidden="true"
+            >
+              {(shop?.shopName || "").trim().charAt(0) || "S"}
+            </span>
+
+            <h1 className="truncate text-sm font-extrabold tracking-tight sm:text-lg">
+              {shop.shopName}
+            </h1>
           </div>
 
           <div
-            className="text-xs sm:text-sm font-medium shrink-0"
-            style={{ color: "var(--text-muted)" }}
+            className="inline-flex shrink-0 items-center gap-2 rounded-full border px-3 py-1 text-xs font-bold sm:px-3.5 sm:py-1.5 sm:text-sm"
+            style={
+              shop?.isActive
+                ? {
+                  backgroundColor: "var(--bg-accent-soft)",
+                  borderColor: "var(--border-accent)",
+                  color: "var(--text-accent)",
+                }
+                : {
+                  backgroundColor: "var(--bg-danger-soft)",
+                  borderColor: "var(--border-danger)",
+                  color: "var(--text-danger)",
+                }
+            }
           >
-            {shop?.isActive ? `Accepting print orders · ${shop.onlinePaymentsEnabled ? "Pay online or at pickup" : "Cash at pickup"}` : "Not accepting orders"}
+            <span
+              className={`qp-live-dot ${shop?.isActive ? "is-live" : "is-offline"}`}
+              aria-hidden="true"
+            />
+            <span className="sm:hidden">{shop?.isActive ? "Open" : "Closed"}</span>
+            <span className="hidden sm:inline">
+              {shop?.isActive ? "Open for orders" : "Not accepting orders"}
+            </span>
           </div>
         </div>
       </header>
@@ -1048,34 +1061,7 @@ export default function UserPage() {
         </div>
       </main>
 
-      {/* Sticky Mobile / Tablet Bottom Checkout Bar */}
-      {!orderConfirmation && !pendingPayment && <div
-        className="lg:hidden fixed bottom-0 inset-x-0 z-20 border-t px-4 py-3"
-        style={{
-          backgroundColor: "var(--bg-surface)",
-          borderColor: "var(--border-subtle)",
-          boxShadow: "var(--shadow-sticky)",
-        }}
-      >
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-4">
-          <div>
-            <p className="text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
-              {files.length} {files.length === 1 ? "file" : "files"} • {paperSize} •{" "}
-              {selectedColor.label}
-              {liveUpdates && customerEmail ? ` • ${customerEmail}` : ""}
-            </p>
-            <p className="text-lg font-extrabold">₹{estimatedTotal}</p>
-          </div>
-          <button
-            type="button"
-            onClick={handleProceed}
-            disabled={isSubmitting || files.length === 0 || !allPageCountsReady || !shop.isActive}
-            className="qp-btn-primary px-5 py-3 rounded-xl font-bold text-sm disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-          >
-            {isSubmitting ? "Placing order…" : isReadingPageCounts ? "Reading pages…" : allPageCountsReady ? `Place order · ₹${estimatedTotal}` : "Convert to PDF"}
-          </button>
-        </div>
-      </div>}
+      <SiteFooter />
     </div>
   );
 }

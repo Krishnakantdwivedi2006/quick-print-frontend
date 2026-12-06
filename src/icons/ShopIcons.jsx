@@ -103,3 +103,72 @@ export function MoonIcon() {
     </svg>
   );
 }
+
+export function LockIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="4" y="11" width="16" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+    </svg>
+  );
+}
+
+export function UnlockIcon() {
+  return (
+    <svg
+      width="24"
+      height="24"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {/* Lifted shackle */}
+      <path
+        d="M8 10.5V7a4 4 0 0 1 7.8-1.25"
+        strokeWidth="2.1"
+      />
+      {/* Subtle shackle collar */}
+      <path d="M6.75 10.5h2.5" strokeWidth="2.2" />
+
+      {/* Padlock body */}
+      <rect
+        x="4.5"
+        y="10.5"
+        width="15"
+        height="10.5"
+        rx="2.75"
+        fill="currentColor"
+        fillOpacity="0.1"
+        strokeWidth="2"
+      />
+
+      {/* Inner top edge bevel */}
+      <path
+        d="M7.25 12.25h9.5"
+        strokeOpacity="0.35"
+        strokeWidth="1.2"
+      />
+
+      {/* Keyhole silhouette */}
+      <circle cx="12" cy="15" r="1.35" fill="currentColor" stroke="none" />
+      <path
+        d="M11.35 15.8L11 18.25h2l-.35-2.45z"
+        fill="currentColor"
+        stroke="none"
+      />
+    </svg>
+  );
+}

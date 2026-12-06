@@ -1,0 +1,14 @@
+import LegalPage from "../components/LegalPage.jsx";
+
+export default function Terms() {
+  return (
+    <LegalPage title="Terms & Conditions" intro="Effective Date: December 6, 2026. Welcome to QuickPrint. By accessing or using our website and placing a print order, you agree to be bound by these Terms & Conditions.">
+      <section><h2 className="text-lg font-bold">1. Service Overview</h2><p>QuickPrint provides an online document upload, automated page-counting, and on-demand photocopy/printing service.</p></section>
+      <section><h2 className="text-lg font-bold">2. User Responsibilities &amp; Acceptable Content</h2><ul className="list-disc space-y-2 pl-5"><li>You represent and warrant that you own the copyright or hold valid permission to reproduce and print every document or image you upload.</li><li>You agree not to upload or request prints of content that is illegal, defamatory, obscene, infringes intellectual property rights, or violates any applicable Indian law.</li><li>QuickPrint reserves the right to reject and cancel any order containing prohibited or unlawful material.</li></ul></section>
+      <section><h2 className="text-lg font-bold">3. Pricing, Page Counts &amp; Order Confirmation</h2><ul className="list-disc space-y-2 pl-5"><li>Prices are calculated automatically based on detected page count, print mode (black-and-white or color), print sides (single or double-sided), paper options, and applicable taxes.</li><li>Customers are responsible for reviewing the file preview, page count, and print configuration before completing payment.</li><li>An order is confirmed only after successful payment verification via our payment gateway.</li></ul></section>
+      <section><h2 className="text-lg font-bold">4. Order Fulfillment &amp; Pickup / Delivery</h2><ul className="list-disc space-y-2 pl-5"><li>Estimated completion times are displayed during checkout and in your live order tracker.</li><li>Orders marked <strong>Ready for Pickup</strong> must be collected from our designated print location during operating hours using your Order ID or registered email/phone verification.</li></ul></section>
+      <section><h2 className="text-lg font-bold">5. Limitation of Liability</h2><p>To the maximum extent permitted by law, QuickPrint’s liability for any claim arising out of a print order is strictly limited to the amount paid by you for that specific order. We are not responsible for delays caused by internet outages, incorrect file formatting uploaded by the user, or force majeure events.</p></section>
+      <section><h2 className="text-lg font-bold">6. Governing Law &amp; Jurisdiction</h2><p>These Terms &amp; Conditions are governed by the laws of India. Any disputes arising out of or relating to the use of QuickPrint shall be subject to the exclusive jurisdiction of the courts in Indore, Madhya Pradesh.</p></section>
+    </LegalPage>
+  );
+}

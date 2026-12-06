@@ -165,14 +165,16 @@ export default function ShopDescriptionPage({ shopSlug: propSlug }) {
     );
   }
 
+  // <p className="mb-2 inline-flex rounded-full border px-3 py-1 text-xs font-bold uppercase tracking-widest" style={themeStyles.secondarySoft}>Step 2 of 3 · Shop details</p>
+
   return (
     <div className="qp-page flex min-h-screen flex-col" style={themeStyles.page}>
-      <ShopHeader title={shopName || "Shop settings"} subtitle={`Step 3 of 3 · /${shopSlug} · Pricing & options`} shopSlug={shopSlug}
+      <ShopHeader title={shopName} subtitle={` Pricing & options`} shopSlug={shopSlug}
         actions={<button type="button" onClick={() => navigate(`/shop/${shopSlug}/dashboard`)} className="rounded-xl border px-3 py-2 text-xs font-bold" style={themeStyles.border}>Dashboard</button>} />
 
       <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-6 sm:px-6 sm:py-8">
         <div className="mb-6">
-          <p className="mb-2 inline-flex rounded-full border px-3 py-1 text-xs font-bold uppercase tracking-widest" style={themeStyles.secondarySoft}>Step 3 of 3 · Pricing</p>
+          <p className="mb-2 inline-flex rounded-full border px-3 py-1 text-xs font-bold uppercase tracking-widest" style={themeStyles.secondarySoft}>Step 3 of 3 · Pricing & options</p>
           <h1 className="mt-1 text-2xl font-extrabold tracking-tight sm:text-3xl">Manage print rates and services</h1>
           <p className="mt-2 text-sm" style={themeStyles.secondary}>Set the prices and print options customers can choose for this shop.</p>
         </div>

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="qpGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563EB" />
+      <stop offset="100%" stop-color="#06B6D4" />
+    </linearGradient>
+  </defs>
+
+  
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#qpGrad)" />
+
+  
+  <path d="M22 14h20v8H22z" fill="#E0F2FE" />
+
+  
+  <rect x="14" y="21" width="36" height="18" rx="4" fill="#FFFFFF" />
+  <circle cx="43" cy="27" r="2" fill="#06B6D4" />
+
+  
+  <rect x="20" y="32" width="24" height="19" rx="2" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" />
+  <line x1="24" y1="37" x2="35" y2="37" stroke="#64748B" stroke-width="2" stroke-linecap="round" />
+  <line x1="24" y1="42" x2="32" y2="42" stroke="#94A3B8" stroke-width="2" stroke-linecap="round" />
+  <line x1="24" y1="47" x2="36" y2="47" stroke="#94A3B8" stroke-width="2" stroke-linecap="round" />
+
+  
+  <path d="M39 36l-3.5 5.5h3l-1.5 5.5 4.5-6h-3l1.5-5z" fill="#F59E0B" />
+</svg>

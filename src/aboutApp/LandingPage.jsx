@@ -1,3 +1,4 @@
+import SiteFooter from "../components/SiteFooter.jsx";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useTheme } from "../context/themeContext.js";
@@ -661,49 +662,7 @@ export default function LandingPage() {
         </section>
       </main>
 
-      {/* Footer with Direct Contact Info */}
-      <footer
-        className="border-t"
-        style={{
-          backgroundColor: "var(--bg-surface-muted)",
-          borderColor: "var(--border-subtle)",
-          color: "var(--text-secondary)",
-        }}
-      >
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-          <div className="space-y-1">
-            <p
-              className="font-extrabold text-base"
-              style={{ color: "var(--text-primary)" }}
-            >
-              QuickPrint — Developed by Krishna Kant Dwivedi
-            </p>
-            <p
-              className="text-xs sm:text-sm"
-              style={{ color: "var(--text-muted)" }}
-            >
-              Simplifying photocopy &amp; print shop operations with instant QR ordering.
-            </p>
-          </div>
-
-          <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-6 text-sm">
-            <a
-              href="mailto:godkrishnakant@gmail.com"
-              className="font-semibold transition-colors"
-              style={{ color: "var(--text-accent)" }}
-            >
-              ✉ godkrishnakant@gmail.com
-            </a>
-            <a
-              href="tel:+919424319324"
-              className="font-semibold transition-colors"
-              style={{ color: "var(--text-primary)" }}
-            >
-              📞 +91 9424319324
-            </a>
-          </div>
-        </div>
-      </footer>
+      <SiteFooter />
     </div>
   );
 }

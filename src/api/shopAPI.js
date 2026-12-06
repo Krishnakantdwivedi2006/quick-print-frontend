@@ -1,7 +1,7 @@
 import axios from "axios";
 import { parseAxiosResponse, normalizeAxiosError } from "../utils/apiErrorHandler";
 
-const BASE_URL = (import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
+const BASE_URL = (import.meta.env.VITE_API_URL ).trim().replace(/\/+$/, "");
 
 export const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
 

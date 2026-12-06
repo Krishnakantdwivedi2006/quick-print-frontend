@@ -5,7 +5,7 @@ import { useShopAuth } from "../context/authContext.jsx";
 import { useTheme } from "../context/themeContext.js";
 import { QRCodeSVG } from "qrcode.react";
 import ShopHeader from "./ShopHeader.jsx";
-import { SunIcon, MoonIcon } from "../icons/ShopIcons.jsx";
+import { SunIcon, MoonIcon, LockIcon, UnlockIcon } from "../icons/ShopIcons.jsx";
 import { browserCanRequestPrinter, printOrderFiles, requestPrinterAccess } from "../utils/printerSupport.js";
 import ShopApiClient from "../api/shopAPI.js";
 import LoadingSkeleton from "../components/LoadingSkeleton.jsx";
@@ -548,18 +548,94 @@ export default function ShopDashboard() {
   if (dashboardLocked) {
     return (
       <main className="qp-page flex min-h-screen items-center justify-center p-5" style={styles.page}>
-        <form onSubmit={unlockDashboard} className="w-full max-w-sm space-y-4 rounded-2xl border p-6" style={styles.surface}>
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl text-xl" style={styles.accentSoft}>🔒</div>
-          <div className="text-center"><h1 className="text-xl font-extrabold">Dashboard locked</h1><p className="mt-1 text-sm" style={styles.secondaryText}>Enter your passcode to reopen the shop dashboard.</p></div>
-          <input autoFocus inputMode="numeric" type="password" maxLength={12} value={passcodeInput} onChange={(event) => setPasscodeInput(event.target.value.replace(/\D/g, ""))} placeholder="4–12 digit passcode" className="qp-input w-full rounded-xl border px-4 py-3 text-center text-lg tracking-[0.35em]" style={styles.border} />
-          {lockError && <p role="alert" className="rounded-xl border px-3 py-2 text-sm" style={styles.dangerSoft}>{lockError}</p>}
-          <button type="submit" disabled={passcodeInput.length < 4} className="qp-btn-primary w-full rounded-xl px-4 py-3 text-sm font-bold disabled:opacity-50">Unlock dashboard</button>
-          <button type="button" onClick={handleLogout} className="w-full rounded-xl border px-4 py-2.5 text-sm font-bold" style={styles.border}>Sign out</button>
+        <form
+          onSubmit={unlockDashboard}
+          className="w-full max-w-sm space-y-6 rounded-2xl border p-6 sm:p-8"
+          style={{
+            ...styles.surface,
+            backgroundColor: "var(--bg-surface)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          {/* Header Badge & Title */}
+          <div className="flex flex-col items-center text-center">
+            <div
+              className="flex h-14 w-14 items-center justify-center rounded-full border"
+              style={{
+                backgroundColor: "var(--bg-accent-soft)",
+                borderColor: "var(--border-accent)",
+                color: "var(--text-accent)",
+              }}
+            >
+              <UnlockIcon />
+            </div>
+
+            <p
+              className="mt-4 text-[11px] font-bold uppercase tracking-widest"
+              style={styles.mutedText}
+            >
+              {shopName || "Shop terminal"}
+            </p>
+            <h1 className="mt-1 text-xl font-extrabold tracking-tight sm:text-2xl">
+              Dashboard locked
+            </h1>
+            <p className="mt-1.5 text-sm leading-relaxed" style={styles.secondaryText}>
+              Enter your 4–12 digit counter passcode to resume taking print orders.
+            </p>
+          </div>
+
+          {/* Passcode Field */}
+          <div className="space-y-2.5">
+            <label className="block">
+              <span className="sr-only">Passcode</span>
+              <input
+                autoFocus
+                autoComplete="off"
+                inputMode="numeric"
+                type="password"
+                maxLength={12}
+                value={passcodeInput}
+                onChange={(event) => setPasscodeInput(event.target.value.replace(/\D/g, ""))}
+                placeholder="••••"
+                className="qp-input w-full rounded-xl border px-4 py-3.5 text-center text-xl font-bold tracking-[0.4em] tabular-nums"
+                style={styles.border}
+              />
+            </label>
+
+            {lockError && (
+              <p
+                role="alert"
+                className="text-center text-xs font-semibold"
+                style={{ color: "var(--text-danger)" }}
+              >
+                {lockError}
+              </p>
+            )}
+          </div>
+
+          {/* Primary & Borderless Secondary Actions */}
+          <div className="space-y-2 pt-1">
+            <button
+              type="submit"
+              disabled={passcodeInput.length < 4}
+              className="qp-btn-primary w-full rounded-xl px-4 py-3 text-sm font-bold transition-opacity disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              Unlock dashboard
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="w-full rounded-xl px-4 py-2.5 text-xs font-bold transition-opacity hover:opacity-80"
+              style={styles.mutedText}
+            >
+              Sign out of shop
+            </button>
+          </div>
         </form>
       </main>
     );
   }
-
   if (loading && !shopInfo) {
     return (
       <main className="qp-page min-h-screen flex items-center justify-center p-6" style={styles.page}>
@@ -593,7 +669,7 @@ export default function ShopDashboard() {
     <div className={`qp-page min-h-screen flex flex-col transition-colors ${shopInfo?.isActive ? "" : "qp-shop-offline"}`} style={styles.page}>
       <ShopHeader
         title={shopName}
-        subtitle={shopInfo?.ownerName || "Shop owner"}
+        subtitle={shopInfo?.ownerName.toUpperCase() || "Shop owner"}
         shopSlug={shopInfo?.shopSlug}
         shopDetailsHref={`/shop/onboarding/details`}
         compactMobile
@@ -722,10 +798,96 @@ export default function ShopDashboard() {
           </div>
         </section>
 
-        <section className="grid gap-4 sm:grid-cols-3" aria-label="Shop order summary">
-          <StatCard label="Ready to print (loaded)" value={`${queuedCount} ${queuedCount === 1 ? "order" : "orders"}`} />
-          <StatCard label="Orders loaded" value={`${orders.length.toLocaleString("en-IN")}${hasMoreOrders ? "+" : ""}`} />
-          <StatCard label="Paid in loaded orders" value={formatAmount(paidRevenue)} accent />
+        <section
+          aria-label="Shop order summary"
+          className="grid grid-cols-3 divide-x rounded-2xl border"
+          style={{
+            ...styles.surface,
+            backgroundColor: "var(--bg-surface)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          {/* Metric 1: Print Queue */}
+          <div
+            className="flex min-w-0 flex-col justify-between px-3 py-3.5 sm:px-6 sm:py-4"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            <div className="flex items-center gap-1.5">
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{
+                  backgroundColor: queuedCount > 0 ? "var(--text-secondary-accent)" : "var(--text-muted)",
+                }}
+                aria-hidden="true"
+              />
+              <p
+                className="truncate text-[10px] font-bold uppercase tracking-wider sm:text-xs"
+                style={styles.mutedText}
+              >
+                Ready to print
+              </p>
+            </div>
+            <div className="mt-1.5 flex items-baseline gap-1.5 sm:mt-2">
+              <span className="truncate text-lg font-extrabold tracking-tight tabular-nums sm:text-2xl">
+                {queuedCount.toLocaleString("en-IN")}
+              </span>
+              <span className="truncate text-[11px] font-semibold sm:text-xs" style={styles.mutedText}>
+                {queuedCount === 1 ? "order" : "orders"}
+              </span>
+            </div>
+          </div>
+
+          {/* Metric 2: Loaded Orders */}
+          <div
+            className="flex min-w-0 flex-col justify-between px-3 py-3.5 sm:px-6 sm:py-4"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            <p
+              className="truncate text-[10px] font-bold uppercase tracking-wider sm:text-xs"
+              style={styles.mutedText}
+            >
+              Loaded orders
+            </p>
+            <div className="mt-1.5 flex items-baseline gap-1 sm:mt-2">
+              <span className="truncate text-lg font-extrabold tracking-tight tabular-nums sm:text-2xl">
+                {orders.length.toLocaleString("en-IN")}
+              </span>
+              {hasMoreOrders && (
+                <span
+                  className="rounded-md px-1 py-0.5 text-[10px] font-bold leading-none sm:text-xs"
+                  style={{
+                    backgroundColor: "var(--bg-surface-muted)",
+                    color: "var(--text-secondary)",
+                  }}
+                  title="More orders available"
+                >
+                  +more
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Metric 3: Paid Revenue */}
+          <div
+            className="flex min-w-0 flex-col justify-between rounded-r-2xl px-3 py-3.5 sm:px-6 sm:py-4"
+            style={{
+              borderColor: "var(--border-subtle)",
+              backgroundColor: "var(--bg-accent-soft)",
+            }}
+          >
+            <p
+              className="truncate text-[10px] font-bold uppercase tracking-wider sm:text-xs"
+              style={styles.accentText}
+            >
+              Paid revenue
+            </p>
+            <p
+              className="mt-1.5 truncate text-lg font-extrabold tracking-tight tabular-nums sm:mt-2 sm:text-2xl"
+              style={styles.accentText}
+            >
+              {formatAmount(paidRevenue)}
+            </p>
+          </div>
         </section>
 
         <section className="space-y-4">
@@ -774,7 +936,7 @@ export default function ShopDashboard() {
         </section>
       </main>
 
-      {drawerOpen && (
+      {/* {drawerOpen && (
         <div className="fixed inset-0 z-40 flex">
           <button type="button" aria-label="Close settings" className="fixed inset-0" style={styles.overlay} onClick={() => setDrawerOpen(false)} />
           <aside className="relative z-50 flex h-full w-80 max-w-[85vw] flex-col justify-between overflow-y-auto border-r p-5" style={{ ...styles.surface, boxShadow: "var(--shadow-card)" }}>
@@ -802,6 +964,131 @@ export default function ShopDashboard() {
               </section>
             </div>
             <button type="button" onClick={handleLogout} className="mt-8 w-full rounded-xl border px-4 py-3 text-sm font-bold" style={styles.dangerSoft}>Sign out of shop</button>
+          </aside>
+        </div>
+      )} */}
+
+      {drawerOpen && (
+        <div className="fixed inset-0 z-40 flex">
+          <button
+            type="button"
+            aria-label="Close settings"
+            className="fixed inset-0"
+            style={styles.overlay}
+            onClick={() => setDrawerOpen(false)}
+          />
+          <aside
+            className="relative z-50 flex h-full w-80 max-w-[85vw] flex-col justify-between overflow-y-auto border-r p-5"
+            style={{ ...styles.surface, boxShadow: "var(--shadow-card)" }}
+          >
+            <div className="space-y-6">
+              {/* Header with Shop Identity + Icon-only Lock & Close Controls */}
+              <div className="flex items-center justify-between gap-2 border-b pb-4" style={styles.border}>
+                <div className="flex min-w-0 items-center gap-3">
+                  <div
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl font-extrabold"
+                    style={styles.primary}
+                  >
+                    {shopInitial}
+                  </div>
+                  <h2 className="truncate font-extrabold">{shopName}</h2>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerOpen(false);
+                      lockDashboard();
+                    }}
+                    aria-label="Lock dashboard"
+                    title="Lock dashboard"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors hover:opacity-80"
+                    style={styles.border}
+                  >
+                    <LockIcon />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDrawerOpen(false)}
+                    aria-label="Close"
+                    title="Close"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border text-base font-bold leading-none transition-colors hover:opacity-80"
+                    style={styles.border}
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+
+              {/* Navigation Links */}
+              <nav className="space-y-1.5" aria-label="Shop settings">
+                <p className="px-2 pb-1 text-xs font-bold uppercase tracking-wider" style={styles.mutedText}>
+                  Shop setup
+                </p>
+                <DrawerLink
+                  icon={<PricingIcon />}
+                  label="Pricing & options"
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    navigate("/shop/onboarding/description");
+                  }}
+                />
+                <DrawerLink
+                  icon={<BankAccountIcon />}
+                  label="Payment account"
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    navigate("/shop/onboarding/account");
+                  }}
+                />
+                <DrawerLink
+                  icon={<EditShopIcon />}
+                  label="Shop details"
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    navigate("/shop/onboarding/details");
+                  }}
+                />
+                <DrawerLink
+                  icon={<QrCodeIcon />}
+                  label="QR code & customer link"
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    setShareNotice("");
+                    setShareDialogOpen(true);
+                  }}
+                />
+              </nav>
+
+              {/* Appearance Section */}
+              <section className="space-y-2.5 border-t pt-4" style={styles.border}>
+                <p className="px-2 text-xs font-bold uppercase tracking-wider" style={styles.mutedText}>
+                  Appearance
+                </p>
+                <div className="flex items-center justify-between rounded-xl border px-3 py-2" style={styles.border}>
+                  <span className="text-sm font-semibold">{darkMode ? "Dark mode" : "Light mode"}</span>
+                  <button
+                    type="button"
+                    onClick={toggleTheme}
+                    className="qp-btn-primary inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-bold"
+                  >
+                    {darkMode ? <SunIcon /> : <MoonIcon />}
+                    {darkMode ? "Light" : "Dark"}
+                  </button>
+                </div>
+              </section>
+            </div>
+
+            {/* Footer Sign Out */}
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="mt-8 w-full rounded-xl border px-4 py-3 text-sm font-bold transition-opacity hover:opacity-90"
+              style={styles.dangerSoft}
+            >
+              Sign out of shop
+            </button>
           </aside>
         </div>
       )}
@@ -886,15 +1173,6 @@ function SettingToggle({ title, description, checked, disabled, onClick, accent 
       <button type="button" role="switch" aria-checked={checked} aria-label={title} disabled={disabled} onClick={onClick} className="relative inline-flex h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-50" style={{ backgroundColor }}>
         <span className="absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-transform" style={{ transform: checked ? "translateX(1.5rem)" : "translateX(0.125rem)" }} />
       </button>
-    </div>
-  );
-}
-
-function StatCard({ label, value, accent = false }) {
-  return (
-    <div className="rounded-2xl border p-4" style={styles.surface}>
-      <p className="text-xs font-bold uppercase tracking-wider" style={styles.mutedText}>{label}</p>
-      <p className="mt-2 text-2xl font-extrabold" style={accent ? styles.accentText : undefined}>{value}</p>
     </div>
   );
 }

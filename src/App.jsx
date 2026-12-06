@@ -22,6 +22,10 @@ const ShopDetailPage = lazy(() => import("./shop/ShopDetailPage.jsx"));
 const UserPage = lazy(() => import("./user/UserPage.jsx"));
 const ShopSubscriptionPage = lazy(() => import("./shop/ShopSubscriptionPage.jsx"));
 const AdminPage = lazy(() => import("./shop/AdminPage.jsx"));
+const Contact = lazy(() => import("./pages/Contact.jsx"));
+const PrivacyPolicy = lazy(() => import("./pages/PrivacyPolicy.jsx"));
+const Terms = lazy(() => import("./pages/Terms.jsx"));
+const RefundPolicy = lazy(() => import("./pages/RefundPolicy.jsx"));
 
 function PageLoader() {
   return <LoadingSkeleton variant="page" label="Loading page" />;
@@ -36,6 +40,10 @@ export default function App() {
             <Routes>
               <Route path="/" element={<LandingPage />} />
               <Route path="/nearby-shops" element={<NearbyShopsPage />} />
+              <Route path="/contact" element={<Contact />} />
+              <Route path="/privacy-policy" element={<PrivacyPolicy />} />
+              <Route path="/terms" element={<Terms />} />
+              <Route path="/refund-policy" element={<RefundPolicy />} />
 
               <Route path="/shop/login" element={<ShopLoginPage />} />
               <Route path="/admin" element={<AdminPage />} />
