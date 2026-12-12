@@ -1,6 +1,7 @@
 import SiteFooter from "../components/SiteFooter.jsx";
 import { useEffect, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { toast } from "react-toastify";
 import { io } from "socket.io-client";
 import ShopApiClient from "../api/shopAPI.js";
 import LoadingSkeleton from "../components/LoadingSkeleton.jsx";
@@ -9,6 +10,8 @@ import { ORDER_FILE_ACCEPT, validateOrderUploadFile } from "../utils/upload.js";
 import { openRazorpayCheckout } from "../utils/razorpayCheckout.js";
 import "./User.css";
 import "../styles/theme.css";
+import { formatDisplayName } from "../utils/displayFormat.js";
+import { getOrderStatusMeta, getOrderStatusStyle, normalizeOrderStatus } from "../utils/orderStatuses.js";
 
 const PAPER_SIZES = ["A4", "A3", "Legal", "Letter"];
 
@@ -33,6 +36,14 @@ function getFileExtension(filename) {
 
 function isValidEmail(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+}
+
+function getSelectedPageCount(total, mode, from, to) {
+  const count = Number(total) || 0;
+  if (mode === "ODD") return Math.ceil(count / 2);
+  if (mode === "EVEN") return Math.floor(count / 2);
+  if (mode === "CUSTOM") return Math.max(0, Math.min(count, Number(to)) - Number(from) + 1);
+  return count;
 }
 
 export default function UserPage() {
@@ -84,19 +95,31 @@ export default function UserPage() {
   const [copies, setCopies] = useState(1);
   const [duplex, setDuplex] = useState(false);
   const [binding, setBinding] = useState("none");
+  const [pageMode, setPageMode] = useState("ALL");
+  const [pageFrom, setPageFrom] = useState("1");
+  const [pageTo, setPageTo] = useState("1");
 
   // Customer contact and explicit opt-in for email updates
   const [customerName, setCustomerName] = useState("");
   const [customerEmail, setCustomerEmail] = useState("");
   const [liveUpdates, setLiveUpdates] = useState(false);
   const [formError, setFormError] = useState("");
+  const [limitRequestRequired, setLimitRequestRequired] = useState(false);
+  const [limitRequestSent, setLimitRequestSent] = useState(false);
+  const [requestEmail, setRequestEmail] = useState("");
+  const [requestPhone, setRequestPhone] = useState("");
+  const [requestMessage, setRequestMessage] = useState("I have a print job ready. Please contact me if you can help while orders are paused by the daily limit.");
+  const [sendingLimitRequest, setSendingLimitRequest] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [orderConfirmation, setOrderConfirmation] = useState(null);
   const [trackedOrder, setTrackedOrder] = useState(null);
   const [paymentMethod, setPaymentMethod] = useState("CASH");
-  const [pendingPayment, setPendingPayment] = useState(null);
-
+  const [paidCheckout, setPaidCheckout] = useState(null);
+  const pendingPayment = paidCheckout?.kind === "pending" ? paidCheckout : null;
   const rates = shop?.pricing?.rates || {};
+  const trackedStatus = normalizeOrderStatus(trackedOrder || orderConfirmation?.order || "ORDER_PLACED");
+  const trackedStatusMeta = getOrderStatusMeta(trackedStatus, "customer");
+  const canCancelTrackedOrder = ["ORDER_PLACED", "ACCEPTED", "ON_HOLD"].includes(trackedStatus);
   const capabilities = shop?.pricing?.capabilities || {};
   const COLOR_OPTIONS = [
     { id: "bw", label: "Black & White", rate: rates.bwPerPage, desc: "Crisp text & notes" },
@@ -134,33 +157,11 @@ export default function UserPage() {
     try {
       const order = await ShopApiClient.cancelCustomerOrder(shop.shopSlug, orderId);
       setTrackedOrder(order);
+      toast.success("Your order was cancelled.");
     } catch (error) {
       setFormError(error?.message || "This order can no longer be cancelled.");
+      toast.error(error?.message || "This order can no longer be cancelled.");
     }
-  };
-
-  const finishOnlinePayment = async (pending = pendingPayment) => {
-    if (!pending?.payment || !pending?.order?.id) return;
-    setIsSubmitting(true); setFormError("");
-    try {
-      const response = await openRazorpayCheckout({
-        key: pending.payment.keyId,
-        orderId: pending.payment.orderId,
-        amount: pending.payment.amount,
-        currency: pending.payment.currency,
-        name: shop.shopName,
-        description: "Print order payment",
-        prefill: { name: customerName, email: customerEmail },
-      });
-      const verifiedOrder = await ShopApiClient.verifyCustomerOrderPayment(shop.shopSlug, pending.order.id, response);
-      const complete = { ...pending.order, ...verifiedOrder, shopName: shop.shopName, files: pending.order.files || [] };
-      setOrderConfirmation({ ...pending, order: complete, emailSent: false, emailUpdatesEnabled: pending.emailUpdatesEnabled });
-      setTrackedOrder(complete);
-      setPendingPayment(null);
-      setPaymentMethod("CASH");
-      setCustomerName(""); setCustomerEmail(""); setLiveUpdates(false);
-    } catch (error) { setFormError(error?.message || "Could not complete this payment. You can retry below."); }
-    finally { setIsSubmitting(false); }
   };
 
   const addFiles = (incomingList) => {
@@ -249,79 +250,199 @@ export default function UserPage() {
   const allPageCountsReady = files.length > 0 && files.every((file) => file.pageCountStatus === "ready");
   const isReadingPageCounts = files.some((file) => file.pageCountStatus === "reading");
   const totalPages = files.reduce((sum, file) => sum + (Number(file.pageCount) || 0), 0);
-  const printCost = totalPages * selectedColor.rate * copies;
+  const selectedPages = files.reduce((sum, file) => sum + getSelectedPageCount(file.pageCount, pageMode, pageFrom, pageTo), 0);
+  const printCost = selectedPages * selectedColor.rate * copies;
   const bindingCost = selectedBinding.price * copies;
   const estimatedTotal = Math.round(printCost + bindingCost);
+
+  const finishPendingPayment = async (pending, onPaymentResponse = () => {}) => {
+    let checkout = pending;
+    let paymentResponse = checkout.paymentResponse;
+    if (!paymentResponse) {
+      const latestOrder = await ShopApiClient.getCustomerOrderStatus(shop.shopSlug, checkout.order.id);
+      if (String(latestOrder?.paymentStatus || "").toUpperCase() === "PAID") {
+        return {
+          ...checkout,
+          order: {
+            ...checkout.order,
+            ...latestOrder,
+            shopName: checkout.order.shopName || shop.shopName,
+            files: checkout.order.files || [],
+          },
+          emailSent: undefined,
+        };
+      }
+      paymentResponse = await openRazorpayCheckout({
+        key: checkout.payment.keyId,
+        orderId: checkout.payment.orderId,
+        amount: checkout.payment.amount,
+        currency: checkout.payment.currency,
+        name: shop.shopName,
+        description: "Print order payment",
+        prefill: { name: checkout.order.customerName || customerName, email: checkout.order.customerEmail || customerEmail },
+      });
+      checkout = { ...checkout, paymentResponse };
+      setPaidCheckout(checkout);
+    }
+    onPaymentResponse(paymentResponse);
+    const verifiedOrder = await ShopApiClient.verifyCustomerOrderPayment(
+      shop.shopSlug,
+      checkout.order.id,
+      paymentResponse
+    );
+    return {
+      ...checkout,
+      order: {
+        ...checkout.order,
+        ...verifiedOrder,
+        shopName: checkout.order.shopName || shop.shopName,
+        files: checkout.order.files || [],
+      },
+      emailSent: undefined,
+    };
+  };
 
   const handleProceed = async () => {
     setFormError("");
 
-    if (!shop?.isActive) {
-      setFormError("This shop is not accepting online orders right now.");
-      return;
-    }
-    if (files.length === 0) {
-      setFormError("Please upload at least one file before continuing.");
-      return;
-    }
-    if (!allPageCountsReady) {
-      setFormError(isReadingPageCounts
-        ? "Please wait while page counts are being read."
-        : "Convert files with unreadable page counts to PDF, then upload them again.");
-      return;
-    }
-    if (!customerName.trim()) {
-      setFormError("Please enter your name so we can label your print order.");
-      return;
-    }
-    if (liveUpdates && !isValidEmail(customerEmail)) {
-      setFormError("Please enter a valid email address or turn off email updates.");
-      return;
+    if (!paidCheckout && !pendingPayment) {
+      if (!shop?.isActive) {
+        setFormError("This shop is not accepting online orders right now.");
+        return;
+      }
+      if (files.length === 0) {
+        setFormError("Please upload at least one file before continuing.");
+        return;
+      }
+      if (!allPageCountsReady) {
+        setFormError(isReadingPageCounts
+          ? "Please wait while page counts are being read."
+          : "Convert files with unreadable page counts to PDF, then upload them again.");
+        return;
+      }
+      if (selectedPages < 1) {
+        setFormError("Choose at least one printable page for this order.");
+        return;
+      }
+      if (!customerName.trim()) {
+        setFormError("Please enter your name so we can label your print order.");
+        return;
+      }
+      if (liveUpdates && !isValidEmail(customerEmail)) {
+        setFormError("Please enter a valid email address or turn off email updates.");
+        return;
+      }
+      if (pageMode === "CUSTOM" && (!Number.isInteger(Number(pageFrom)) || !Number.isInteger(Number(pageTo)) || Number(pageFrom) < 1 || Number(pageTo) < Number(pageFrom))) {
+        setFormError("Enter a valid starting and ending page number.");
+        return;
+      }
     }
 
     setIsSubmitting(true);
+    let paymentResponseReceived = Boolean(pendingPayment?.paymentResponse);
+    let pendingOrderCreated = Boolean(pendingPayment);
     try {
-      const result = await ShopApiClient.createCustomerOrder(
-        shop.shopSlug,
-        {
-          customerName: customerName.trim(),
-          customerEmail: liveUpdates ? customerEmail.trim() : "",
-          emailUpdatesEnabled: liveUpdates,
-          paymentMethod,
-          colorMode,
-          paperSize,
-          copies,
-          duplex,
-          binding: selectedBinding.id,
-        },
-        files.map((item) => item.file)
-      );
+      const baseOrderPayload = {
+        customerName: customerName.trim(),
+        customerEmail: liveUpdates ? customerEmail.trim() : "",
+        emailUpdatesEnabled: liveUpdates,
+        paymentMethod,
+        colorMode,
+        paperSize,
+        copies,
+        duplex,
+        binding: selectedBinding.id,
+        pageSelection: { mode: pageMode, from: Number(pageFrom), to: Number(pageTo) },
+      };
+      let result;
+      if (paidCheckout && !pendingPayment) {
+        result = await ShopApiClient.createCustomerOrder(
+          shop.shopSlug,
+          { ...paidCheckout.orderPayload, paymentResponse: paidCheckout.paymentResponse, checkoutIntentId: paidCheckout.checkoutIntentId },
+          paidCheckout.files
+        );
+      } else if (pendingPayment) {
+        result = await finishPendingPayment(pendingPayment, () => { paymentResponseReceived = true; });
+      } else {
+        result = await ShopApiClient.createCustomerOrder(shop.shopSlug, baseOrderPayload, files.map((item) => item.file));
+        if (result.payment && result.order?.id) {
+          pendingOrderCreated = true;
+          const pending = { ...result, kind: "pending", paymentResponse: null };
+          setPaidCheckout(pending);
+          result = await finishPendingPayment(pending, () => { paymentResponseReceived = true; });
+        } else if (result.payment) {
+          throw new Error("The order was not saved, so payment checkout was not opened. Please retry.");
+        }
+      }
+      if (!result?.order) throw new Error("Your order could not be saved. Retry to finish the order.");
       setFiles([]);
       setBinding("none");
-      if (result.payment) {
-        setPendingPayment(result);
-        void finishOnlinePayment(result);
-        return;
-      }
+      setPaidCheckout(null);
       setOrderConfirmation(result);
+      setTrackedOrder(result.order);
+      toast.success("Order placed successfully.");
       setCustomerName("");
       setCustomerEmail("");
       setLiveUpdates(false);
     } catch (error) {
       if (error?.code === "SUBSCRIPTION_REQUIRED") {
-        setFormError("This shop has reached its daily online order limit. Please try again tomorrow.");
+        setFormError("This shop has reached its free order limit for today. You have not been charged.");
+        setLimitRequestRequired(true);
+        setRequestEmail(customerEmail.trim());
         return;
       }
-      setFormError(error?.message || "Could not place your order. Please try again.");
+      const message = error?.message || "Could not place your order. Please try again.";
+      setFormError(message);
+      if ((paidCheckout && !pendingPayment) || paymentResponseReceived) {
+        toast.error("Payment may have completed. Retry confirmation; this will not start another payment.");
+      } else if (pendingOrderCreated) {
+        toast.error("Your order is saved. Continue checkout to finish payment.");
+      } else {
+        toast.error(message);
+      }
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const sendLimitRequest = async () => {
+    setFormError("");
+    if (!customerName.trim()) {
+      setFormError("Enter your name so the shop knows who sent the request.");
+      return;
+    }
+    if (!requestEmail.trim() && !requestPhone.trim()) {
+      setFormError("Add an email address or phone number so the shop can reply.");
+      return;
+    }
+    if (requestEmail.trim() && !isValidEmail(requestEmail)) {
+      setFormError("Enter a valid email address.");
+      return;
+    }
+
+    setSendingLimitRequest(true);
+    try {
+      await ShopApiClient.createCustomerOrderRequest(shop.shopSlug, {
+        customerName: customerName.trim(),
+        customerEmail: requestEmail.trim(),
+        customerPhone: requestPhone.trim(),
+        message: requestMessage.trim(),
+        fileCount: files.length,
+        estimatedTotal,
+      });
+      setLimitRequestSent(true);
+      toast.success("Your message was sent to the shop.");
+    } catch (error) {
+      setFormError(error?.message || "Could not send your message. Please try again.");
+    } finally {
+      setSendingLimitRequest(false);
     }
   };
 
   const startAnotherOrder = () => {
     setOrderConfirmation(null);
     setTrackedOrder(null);
-    setPendingPayment(null);
+    setPaidCheckout(null);
     setFormError("");
     setPaymentMethod("CASH");
     setColorMode("bw");
@@ -329,6 +450,14 @@ export default function UserPage() {
     setCopies(1);
     setDuplex(false);
     setBinding("none");
+    setPageMode("ALL");
+    setPageFrom("1");
+    setPageTo("1");
+    setLimitRequestRequired(false);
+    setLimitRequestSent(false);
+    setRequestEmail("");
+    setRequestPhone("");
+    setRequestMessage("I have a print job ready. Please contact me if you can help while orders are paused by the daily limit.");
   };
 
   if (shopLoading) {
@@ -351,19 +480,14 @@ export default function UserPage() {
       >
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           <div className="flex min-w-0 items-center gap-2.5">
-            <span
-              className="qp-btn-primary flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-sm font-extrabold uppercase shadow-xs"
-              aria-hidden="true"
-            >
-              {(shop?.shopName || "").trim().charAt(0) || "S"}
-            </span>
-
-            <h1 className="truncate text-sm font-extrabold tracking-tight sm:text-lg">
-              {shop.shopName}
-            </h1>
+            <Link to="/" aria-label="QuickPrint home" className="qp-btn-primary flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-xs font-black shadow-xs">QP</Link>
+            <span className="hidden h-8 w-px bg-[var(--border-subtle)] sm:block" aria-hidden="true" />
+            <h1 className="truncate text-sm font-extrabold tracking-tight sm:text-lg">{formatDisplayName(shop.shopName)}</h1>
           </div>
 
-          <div
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            <Link to="/nearby-shops" className="hidden rounded-lg px-2.5 py-2 text-xs font-bold sm:inline-flex" style={{ color: "var(--text-secondary)" }}>Find shops</Link>
+            <div
             className="inline-flex shrink-0 items-center gap-2 rounded-full border px-3 py-1 text-xs font-bold sm:px-3.5 sm:py-1.5 sm:text-sm"
             style={
               shop?.isActive
@@ -387,6 +511,7 @@ export default function UserPage() {
             <span className="hidden sm:inline">
               {shop?.isActive ? "Open for orders" : "Not accepting orders"}
             </span>
+            </div>
           </div>
         </div>
       </header>
@@ -395,7 +520,7 @@ export default function UserPage() {
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 pb-28 lg:pb-10">
         <div className="mb-6 sm:mb-8">
           <h1 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight">
-            Print with {shop?.shopName}
+            Print with {formatDisplayName(shop?.shopName)}
           </h1>
           <p
             className="mt-1.5 text-sm sm:text-base max-w-2xl"
@@ -404,8 +529,8 @@ export default function UserPage() {
             Upload up to 10 files, choose print options, and place your order. Pay cash at the shop when you collect it.
           </p>
           <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm" style={{ color: "var(--text-secondary)" }}>
-            {shop?.ownerName && <span>Shopkeeper: <strong>{shop?.ownerName}</strong></span>}
-            {shop?.address && <span>{shop?.address}</span>}
+            {shop?.ownerName && <span>Shopkeeper: <strong>{formatDisplayName(shop.ownerName)}</strong></span>}
+            {shop?.address && <span>{formatDisplayName(shop.address)}</span>}
           </div>
           {!shop?.isActive && <p role="status" className="mt-4 rounded-xl border px-3.5 py-2.5 text-sm font-semibold" style={{ backgroundColor: "var(--bg-danger-soft)", color: "var(--text-danger)", borderColor: "var(--text-danger)" }}>This shop is temporarily not accepting new online orders.</p>}
         </div>
@@ -754,6 +879,39 @@ export default function UserPage() {
               </div>
             </div>
 
+            <section className="space-y-3 rounded-xl border p-4" aria-labelledby="page-selection-title">
+              <div>
+                <h3 id="page-selection-title" className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Pages to print</h3>
+                <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>Choose the page sides your printer should produce.</p>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {[{ id: "ALL", label: "All pages" }, { id: "ODD", label: "Odd pages" }, { id: "EVEN", label: "Even pages" }, { id: "CUSTOM", label: "Page range" }].map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    aria-pressed={pageMode === option.id}
+                    onClick={() => setPageMode(option.id)}
+                    className="rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors"
+                    style={{ borderColor: pageMode === option.id ? "var(--border-accent)" : "var(--border-subtle)", backgroundColor: pageMode === option.id ? "var(--bg-accent-soft)" : "var(--bg-surface)", color: pageMode === option.id ? "var(--text-accent)" : "var(--text-secondary)" }}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+              {pageMode === "CUSTOM" && (
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>
+                    From page
+                    <input type="number" min="1" max={Math.max(1, ...files.map((file) => Number(file.pageCount) || 1))} value={pageFrom} onChange={(event) => setPageFrom(event.target.value)} className="qp-input mt-1.5 w-full rounded-xl border px-3 py-2.5 text-sm" />
+                  </label>
+                  <label className="text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>
+                    To page
+                    <input type="number" min={pageFrom || 1} max={Math.max(1, ...files.map((file) => Number(file.pageCount) || 1))} value={pageTo} onChange={(event) => setPageTo(event.target.value)} className="qp-input mt-1.5 w-full rounded-xl border px-3 py-2.5 text-sm" />
+                  </label>
+                </div>
+              )}
+            </section>
+
             {/* Customer Details & Live Order Updates */}
             <div
               className="pt-4 border-t space-y-3.5"
@@ -853,7 +1011,7 @@ export default function UserPage() {
                 <span>Files &amp; Pages</span>
                 <span className="font-semibold">
                   {files.length} {files.length === 1 ? "file" : "files"} •
-                  {totalPages} pages
+                  {totalPages} pages · {selectedPages} selected
                 </span>
               </div>
               <div
@@ -903,14 +1061,43 @@ export default function UserPage() {
               </p>
             )}
 
-            {pendingPayment && !orderConfirmation && <section className="rounded-2xl border p-4" role="status" style={{ backgroundColor: "var(--bg-secondary-soft)", borderColor: "var(--border-secondary)" }}>
-              <h3 className="font-extrabold">Finish secure payment</h3>
-              <p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>Your order is saved. It will enter the shop queue after Razorpay confirms payment.</p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button type="button" disabled={isSubmitting} onClick={() => void finishOnlinePayment()} className="qp-btn-primary rounded-xl px-4 py-2.5 text-sm font-bold">{isSubmitting ? "Opening checkout…" : `Pay ₹${Number(pendingPayment.order?.totalAmount || 0).toFixed(2)}`}</button>
-                <button type="button" disabled={isSubmitting} onClick={async () => { try { await ShopApiClient.cancelCustomerOrder(shop.shopSlug, pendingPayment.order.id); setPendingPayment(null); } catch (error) { setFormError(error?.message || "Could not cancel this order."); } }} className="rounded-xl border px-4 py-2.5 text-sm font-bold" style={{ borderColor: "var(--border-subtle)" }}>Cancel payment</button>
-              </div>
-            </section>}
+            {limitRequestRequired && !orderConfirmation && (
+              <section className="rounded-xl border p-4" aria-labelledby="limit-request-title" style={{ borderColor: "var(--border-accent)", backgroundColor: "var(--bg-accent-soft)" }}>
+                <h3 id="limit-request-title" className="text-sm font-extrabold">Message the shop owner</h3>
+                {limitRequestSent ? (
+                  <p className="mt-2 text-sm" style={{ color: "var(--text-secondary)" }}>Your request was sent. The shop can reply using the contact details you provided. No order was placed and no payment was taken.</p>
+                ) : (
+                  <>
+                    <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>You can ask whether the shop can help. This sends a short message and your file count and estimate only; it does not upload files or take payment.</p>
+                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                      <label className="text-xs font-semibold">Email for a reply
+                        <input type="email" maxLength={180} value={requestEmail} onChange={(event) => setRequestEmail(event.target.value)} placeholder="you@example.com" className="qp-input mt-1 w-full rounded-xl border px-3 py-2.5 text-sm" />
+                      </label>
+                      <label className="text-xs font-semibold">Phone for a reply
+                        <input type="tel" maxLength={40} value={requestPhone} onChange={(event) => setRequestPhone(event.target.value)} placeholder="+91 98765 43210" className="qp-input mt-1 w-full rounded-xl border px-3 py-2.5 text-sm" />
+                      </label>
+                    </div>
+                    <label className="mt-3 block text-xs font-semibold">Message to the shop
+                      <textarea rows={3} maxLength={500} value={requestMessage} onChange={(event) => setRequestMessage(event.target.value)} className="qp-input mt-1 w-full rounded-xl border px-3 py-2.5 text-sm" />
+                    </label>
+                    <button type="button" onClick={() => void sendLimitRequest()} disabled={sendingLimitRequest} aria-busy={sendingLimitRequest || undefined} className="qp-btn-primary mt-3 w-full rounded-xl px-4 py-2.5 text-sm font-bold disabled:opacity-50 sm:w-auto">
+                      {sendingLimitRequest ? "Sending…" : "Send message to shop"}
+                    </button>
+                  </>
+                )}
+              </section>
+            )}
+
+            {paidCheckout && !pendingPayment && !orderConfirmation && (
+              <p className="rounded-xl border px-3.5 py-2.5 text-xs font-semibold" role="status" style={{ backgroundColor: "var(--bg-secondary-soft)", borderColor: "var(--border-secondary)", color: "var(--text-secondary-accent)" }}>
+                Payment succeeded. If saving was interrupted, choose “Save paid order” to finish without paying again.
+              </p>
+            )}
+            {pendingPayment && !orderConfirmation && (
+              <p className="rounded-xl border px-3.5 py-2.5 text-xs font-semibold" role="status" style={{ backgroundColor: "var(--bg-secondary-soft)", borderColor: "var(--border-secondary)", color: "var(--text-secondary-accent)" }}>
+                Your order and files are saved. Continue payment to finish. If payment already completed, retry will confirm that same payment without charging again.
+              </p>
+            )}
 
             {orderConfirmation && (
               <div
@@ -945,7 +1132,7 @@ export default function UserPage() {
                     <h3 className="text-base font-extrabold sm:text-lg">Order placed successfully</h3>
                     <p className="mt-0.5 text-xs sm:text-sm" style={{ color: "var(--text-secondary)" }}>
                       Show your pickup code at{" "}
-                      <strong>{orderConfirmation.order?.shopName || shop.shopName}</strong> when ready.
+                      <strong>{formatDisplayName(orderConfirmation.order?.shopName || shop.shopName)}</strong> when ready.
                     </p>
                   </div>
                 </div>
@@ -995,17 +1182,13 @@ export default function UserPage() {
                     <p className="text-[11px] font-semibold" style={{ color: "var(--text-muted)" }}>
                       Live order status
                     </p>
-                    <p className="text-sm font-extrabold">
-                      {String(
-                        trackedOrder?.orderStatus || orderConfirmation.order?.orderStatus || "QUEUED"
-                      ).replaceAll("_", " ")}
-                    </p>
+                    <span title={trackedStatusMeta.description} className="inline-flex rounded-full border px-2.5 py-1 text-sm font-extrabold" style={getOrderStatusStyle(trackedStatus)}>
+                      {trackedStatusMeta.label}
+                    </span>
+                    <p className="mt-1 max-w-md text-xs" style={{ color: "var(--text-secondary)" }}>{trackedStatusMeta.description}</p>
                   </div>
 
-                  {!/[\s_-]*(PRINTED|READY|READY_FOR_PICKUP|AUTO_PRINTED|COMPLETED|PICKED_UP|CANCELLED|CANCELED)[\s_-]*/i.test(
-                    String(trackedOrder?.orderStatus || "")
-                  ) &&
-                    String(trackedOrder?.orderStatus || "PENDING").toUpperCase() !== "CANCELLED" && (
+                  {canCancelTrackedOrder && (
                       <button
                         type="button"
                         onClick={() => void cancelMyOrder()}
@@ -1022,9 +1205,11 @@ export default function UserPage() {
 
                 <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
                   {orderConfirmation.emailUpdatesEnabled
-                    ? orderConfirmation.emailSent
+                    ? orderConfirmation.emailSent === true
                       ? "Receipt and email updates are enabled for this order."
-                      : "Order saved, but the receipt email could not be sent. Please check with the shop if needed."
+                      : orderConfirmation.emailSent === false
+                        ? "Order saved, but the receipt email could not be sent. Please check with the shop if needed."
+                        : "Email updates are enabled for this order."
                     : "No email updates requested."}
                 </p>
 
@@ -1041,21 +1226,24 @@ export default function UserPage() {
             )}
 
             {/* Desktop Primary CTA */}
-            {!orderConfirmation && !pendingPayment && <button
+            {!orderConfirmation && <button
               type="button"
               onClick={handleProceed}
-              disabled={isSubmitting || files.length === 0 || !allPageCountsReady || !shop.isActive}
+              disabled={isSubmitting || (!pendingPayment && (files.length === 0 || !allPageCountsReady || !shop.isActive))}
+              aria-busy={isSubmitting || undefined}
               className="qp-btn-primary w-full py-3.5 px-5 rounded-xl font-bold text-sm sm:text-base disabled:opacity-50 disabled:cursor-not-allowed shadow-sm transition-colors cursor-pointer"
             >
               {isSubmitting
-                ? "Uploading files and placing order…"
+                ? paidCheckout && !pendingPayment ? "Saving paid order…" : pendingPayment?.paymentResponse ? "Confirming payment…" : pendingPayment ? "Opening payment…" : paymentMethod === "ONLINE" ? "Preparing secure checkout…" : "Uploading files and placing order…"
+                : pendingPayment
+                  ? `${pendingPayment.paymentResponse ? "Confirm paid order" : "Continue payment"} · ₹${Number(pendingPayment.order?.totalAmount || 0).toFixed(2)}`
                 : files.length === 0
                   ? "Upload a file to place an order"
                   : isReadingPageCounts
                     ? "Reading page counts…"
                     : !allPageCountsReady
                       ? "Convert files to PDF"
-                      : "Place order · estimated ₹" + estimatedTotal}
+                      : (paidCheckout && !pendingPayment ? "Save paid order · ₹" : "Place order · estimated ₹") + estimatedTotal}
             </button>}
           </aside>
         </div>

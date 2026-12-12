@@ -1,6 +1,78 @@
 @import "tailwindcss";
 @import "./styles/theme.css";
 
+button {
+  transform-origin: center;
+  transition: transform 140ms ease, filter 140ms ease;
+}
+
+button:active:not(:disabled) {
+  transform: scale(.97);
+}
+
+button[aria-busy="true"] {
+  padding-right: 2rem !important;
+  position: relative;
+}
+
+button[aria-busy="true"]::after {
+  content: "";
+  position: absolute;
+  right: .55rem;
+  top: 50%;
+  width: .8rem;
+  height: .8rem;
+  margin-top: -.4rem;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: qp-button-spin .7s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes qp-button-spin {
+  to { transform: rotate(360deg); }
+}
+
+.qp-cookie-banner {
+  position: fixed;
+  z-index: 100;
+  inset: auto 1rem 1rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.25rem;
+  max-width: 64rem;
+  margin-inline: auto;
+  padding: 1rem 1.15rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 1.25rem;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-card);
+  animation: qp-cookie-enter .24s ease-out both;
+}
+
+.qp-cookie-copy { min-width: 0; font-size: .875rem; }
+.qp-cookie-copy p { margin-top: .25rem; color: var(--text-secondary); line-height: 1.5; }
+.qp-cookie-copy a { color: var(--text-accent); text-decoration: underline; text-underline-offset: 2px; }
+.qp-cookie-actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; gap: .5rem; }
+
+@keyframes qp-cookie-enter {
+  from { opacity: 0; transform: translateY(.5rem); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (max-width: 640px) {
+  .qp-cookie-banner { flex-direction: column; align-items: stretch; gap: .75rem; padding: .9rem; }
+  .qp-cookie-actions { display: grid; grid-template-columns: 1fr 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button { transition: none; }
+  button[aria-busy="true"]::after { animation-duration: 1.5s; }
+}
+
 html,
 body,
 #root {

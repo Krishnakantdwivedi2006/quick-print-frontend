@@ -1,11 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
 const TOKEN_KEY = "qp_shop_token";
+const REFRESH_TOKEN_KEY = "qp_shop_refresh_token";
 const AuthContext = createContext(null);
 
 function removeStoredSession() {
   try {
     localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(REFRESH_TOKEN_KEY);
     localStorage.removeItem("qp_active_shop");
     sessionStorage.removeItem("qp_shop_auth");
   } catch {
@@ -13,7 +15,7 @@ function removeStoredSession() {
   }
 }
 
-function decodeToken(token) {
+function decodeToken(token, allowExpired = false) {
   try {
     const parts = String(token || "").split(".");
     if (parts.length !== 3) return null;
@@ -23,7 +25,7 @@ function decodeToken(token) {
     const bytes = Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
     const claims = JSON.parse(new TextDecoder().decode(bytes));
 
-    if (!claims?.email || !Number.isFinite(claims.exp) || claims.exp * 1000 <= Date.now()) {
+    if (!claims?.email || !Number.isFinite(claims.exp) || (!allowExpired && claims.exp * 1000 <= Date.now())) {
       return null;
     }
     return claims;
@@ -34,14 +36,16 @@ function decodeToken(token) {
 
 function readSession() {
   let token;
+  let hasRefreshToken = false;
   try {
     token = localStorage.getItem(TOKEN_KEY);
+    hasRefreshToken = Boolean(localStorage.getItem(REFRESH_TOKEN_KEY));
   } catch {
     return null;
   }
 
   if (!token) return null;
-  const claims = decodeToken(token);
+  const claims = decodeToken(token, hasRefreshToken);
   if (!claims) {
     removeStoredSession();
     return null;
@@ -68,8 +72,8 @@ function readSession() {
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(readSession);
 
-  const setToken = useCallback((token) => {
-    const claims = decodeToken(token);
+  const setToken = useCallback((token, refreshToken = null) => {
+    const claims = decodeToken(token, Boolean(refreshToken));
     if (!claims) {
       removeStoredSession();
       setSession(null);
@@ -78,6 +82,11 @@ export function AuthProvider({ children }) {
 
     try {
       localStorage.setItem(TOKEN_KEY, token);
+      if (refreshToken && claims.tokenUse === "shop_access") {
+        localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);
+      } else {
+        localStorage.removeItem(REFRESH_TOKEN_KEY);
+      }
     } catch {
       setSession(null);
       return false;
@@ -98,10 +107,20 @@ export function AuthProvider({ children }) {
       if (event.key === TOKEN_KEY) setSession(readSession());
     };
     window.addEventListener("storage", syncSession);
-    return () => window.removeEventListener("storage", syncSession);
+    const syncRefresh = () => setSession(readSession());
+    window.addEventListener("qp:auth-updated", syncRefresh);
+    return () => {
+      window.removeEventListener("storage", syncSession);
+      window.removeEventListener("qp:auth-updated", syncRefresh);
+    };
   }, []);
 
   useEffect(() => {
+    try {
+      if (localStorage.getItem(REFRESH_TOKEN_KEY)) return undefined;
+    } catch {
+      return undefined;
+    }
     const expiresAt = session?.claims?.exp;
     if (!expiresAt) return undefined;
     const timeout = window.setTimeout(

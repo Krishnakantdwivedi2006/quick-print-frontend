@@ -1,21 +1,18 @@
 import SiteFooter from "../components/SiteFooter.jsx";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { useTheme } from "../context/themeContext.js";
-import { SunIcon, MoonIcon } from "../icons/ShopIcons.jsx";
+import {HeroImage} from "../styles/HeroImage.jsx";
+import localHeroFallback from "../assets/hero-xerox-realistic.avif";
+import CustomHeader from "../styles/CustomHeader.jsx";
+import { useShopAuth } from "../context/authContext.jsx";
 
-export default function LandingPage() {
-  const navigate = useNavigate();
-  const { theme, toggleTheme } = useTheme();
-  const [shopInput, setShopInput] = useState("");
-  const [lookupError, setLookupError] = useState("");
+const LANDING_NAV_LINKS = [
+  { label: "How It Works", href: "#how-it-works" },
+  { label: "About", href: "#about-founder" },
+];
 
-  const [scannerOpen, setScannerOpen] = useState(false);
-  const [scannerError, setScannerError] = useState("");
-  const videoRef = useRef(null);
-  const streamRef = useRef(null);
 
-  const extractShopSlug = (rawValue) => {
+function extractShopSlug  (rawValue) {
     const raw = String(rawValue || "").trim();
     if (!raw) return "";
     const match = raw.match(/\/shop\/([a-zA-Z0-9_-]+)/);
@@ -24,6 +21,20 @@ export default function LandingPage() {
       .replace(/[^a-z0-9-]+/g, "-")
       .replace(/^-+|-+$/g, "");
   };
+
+export default function LandingPage() {
+  const navigate = useNavigate();
+  const { isAuthenticated, user } = useShopAuth();
+  const [shopInput, setShopInput] = useState("");
+  const [lookupError, setLookupError] = useState("");
+
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannerError, setScannerError] = useState("");
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+  const shopEntryTo = isAuthenticated
+    ? `/shop/${encodeURIComponent(user?.shopSlug || user?.shopId || "dashboard")}/dashboard`
+    : "/shop/login";
 
   const stopScanner = () => {
     if (streamRef.current) {
@@ -119,85 +130,24 @@ export default function LandingPage() {
       }}
     >
       {/* Top Navigation Bar */}
-      <header
-        className="sticky top-0 z-30 border-b backdrop-blur"
-        style={{
-          backgroundColor: "var(--bg-surface)",
-          borderColor: "var(--border-subtle)",
-        }}
-      >
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <Link to="/" className="flex items-center gap-2.5 min-w-0">
-            <div
-              className="h-9 w-9 shrink-0 rounded-xl font-extrabold flex items-center justify-center shadow-xs"
-              style={{
-                backgroundColor: "var(--bg-accent)",
-                color: "var(--text-on-accent)",
-              }}
-            >
-              QP
-            </div>
-            <div className="truncate flex items-center gap-2">
-              <span className="font-extrabold text-base sm:text-lg tracking-tight">
-                QuickPrint
-              </span>
-              <span
-                className="hidden md:inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-0.5 rounded-full border"
-                style={{
-                  backgroundColor: "var(--bg-secondary-soft)",
-                  borderColor: "var(--border-secondary)",
-                  color: "var(--text-secondary-accent)",
-                }}
-              >
-                <span
-                  className="h-1.5 w-1.5 rounded-full"
-                  style={{ backgroundColor: "var(--bg-secondary)" }}
-                />
-                Smart Shop Printing
-              </span>
-            </div>
+
+      <CustomHeader
+        title="QuickPrint"
+        brandMark="QP"
+        brandTo="/"
+        badge="Smart Shop Printing"
+        navLinks={LANDING_NAV_LINKS}
+        actions={
+          <Link
+            to={shopEntryTo}
+            className="qp-btn-primary inline-flex min-h-10 items-center justify-center whitespace-nowrap rounded-xl px-4 py-2 text-sm font-bold shadow-xs transition-colors hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+            title="Log in to your shop or onboard a new shop with QuickPrint"
+          >
+            Dashboard
           </Link>
 
-          <nav className="flex items-center gap-2.5 sm:gap-4">
-            <a
-              href="#how-it-works"
-              className="hidden sm:inline-block text-sm font-semibold transition-colors"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              How It Works
-            </a>
-            <a
-              href="#about-founder"
-              className="hidden sm:inline-block text-sm font-semibold transition-colors"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              About
-            </a>
-
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-              title={theme === "dark" ? "Light mode" : "Dark mode"}
-              className="h-9 w-9 inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer"
-              style={{
-                backgroundColor: "var(--bg-surface-muted)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-primary)",
-              }}
-            >
-              {theme === "dark" ? <SunIcon /> : <MoonIcon />}
-            </button>
-
-            <Link
-              to="/shop/login"
-              className="qp-btn-primary inline-flex min-h-10 items-center justify-center whitespace-nowrap rounded-xl px-4 py-2 text-sm font-bold shadow-xs transition-colors hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
-            >
-              Login / Register
-            </Link>
-          </nav>
-        </div>
-      </header>
+        }
+      />
 
       <main className="flex-1">
         {/* Hero Section: Content Left on Tab/Laptop, Image Right on Tab/Laptop, Image Below on Phone */}
@@ -231,7 +181,7 @@ export default function LandingPage() {
               <h1 className="text-3xl sm:text-5xl font-black tracking-tight leading-[1.06]">
                 Scan. Upload.{" "}
                 <span style={{ color: "var(--text-accent)" }}>
-                  Skip the Queue.
+                  Get the Print.
                 </span>
               </h1>
 
@@ -240,7 +190,7 @@ export default function LandingPage() {
                 style={{ color: "var(--text-secondary)" }}
               >
                 Scan the shop QR code, send files from your phone, check exact
-                xerox and binding rates, and pick up ready sheets fast.
+                xerox and binding rates, and collect your prints instantly.
               </p>
 
               <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
@@ -248,6 +198,7 @@ export default function LandingPage() {
                 <a
                   href="#how-it-works"
                   className="qp-btn-primary inline-flex items-center justify-center rounded-xl font-bold text-xs sm:text-sm px-4 py-2.5 shadow-xs transition-colors"
+                  title={"How to Scan & Print"}
                 >
                   How to Scan &amp; Print
                 </a>
@@ -255,6 +206,7 @@ export default function LandingPage() {
                 <Link
                   to="/nearby-shops"
                   className="qp-btn-secondary inline-flex items-center justify-center rounded-xl font-bold text-xs sm:text-sm px-4 py-2.5 shadow-xs transition-colors"
+                  title={"Explore nearby shops"}
                 >
                   Explore Nearby Shops
                 </Link>
@@ -389,8 +341,6 @@ export default function LandingPage() {
               </div>
             </div>
 
-
-
             {/* Right Side on Tab/Laptop (Below Hero Content on Phone) */}
             <div className="order-2 md:col-span-6 space-y-2.5">
               <div
@@ -401,16 +351,7 @@ export default function LandingPage() {
                   backgroundColor: "var(--bg-surface-muted)",
                 }}
               >
-                {/* <img
-                  src={heroXeroxImg}
-                  alt="Photocopy counter handing over bound printouts beside a commercial laser copier"
-                  className="w-full h-full object-cover object-center block"
-                /> */}
-                <img
-                  src="https://res.cloudinary.com/dcsqj5jci/image/upload/v1796451653/hero-xerox-realistic.avif"
-                  alt="Photocopy counter handing over bound printouts beside a commercial laser copier"
-                  className="w-full h-full object-cover object-center block"
-                />
+                <HeroImage fallbackSrc={localHeroFallback} />
               </div>
 
               <div
@@ -438,6 +379,7 @@ export default function LandingPage() {
                   to="/shop/login"
                   className="font-bold"
                   style={{ color: "var(--text-accent)" }}
+                  title={"Register your shop in 3 steps"}
                 >
                   Onboard Shop in 3 Steps →
                 </Link>
@@ -594,6 +536,7 @@ export default function LandingPage() {
                 <Link
                   to="/shop/login"
                   className="qp-btn-primary inline-flex items-center justify-center rounded-xl text-sm font-bold px-5 py-3 transition-colors"
+                  title={"Onboard your shop to QuickPrint"}
                 >
                   Onboard Your Photocopy Shop →
                 </Link>

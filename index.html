@@ -3,13 +3,118 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#2563EB" />
-    <meta name="description" content="QuickPrint Studio print ordering app" />
+
+    <!-- Primary Title & Search Description -->
+    <title>QuickPrint — Scan QR, Upload Files &amp; Get Instant Printouts</title>
+    <meta
+      name="description"
+      content="Skip counter queues at photocopy and print shops. Scan a shop's QR code, upload PDF, DOC, PPT, or image files, view live B&amp;W, color, and binding rates, and pick up prints fast."
+    />
+    <meta
+      name="keywords"
+      content="QuickPrint, online photocopy, scan and print, QR print shop, xerox ordering, spiral binding, stick file binding, instant printout, digital print queue"
+    />
+    <meta name="author" content="Krishna Kant Dwivedi" />
+    <meta name="application-name" content="QuickPrint" />
+
+    <!-- Google Indexing & Crawling Controls -->
+    <meta
+      name="robots"
+      content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
+    />
+    <meta name="googlebot" content="index, follow" />
+    <!-- Replace https://quick-print-frontend.vercel.app with your final primary domain once locked -->
+    <link rel="canonical" href="https://quick-print-frontend.vercel.app/" />
+
+    <!-- Theme & Mobile App / PWA Metadata -->
+    <meta name="theme-color" content="#F28C28" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0F172A" media="(prefers-color-scheme: dark)" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="QuickPrint" />
+
+    <!-- Open Graph (WhatsApp, Telegram, LinkedIn, Facebook) -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="QuickPrint" />
+    <meta property="og:locale" content="en_IN" />
+    <meta property="og:url" content="https://quick-print-frontend.vercel.app/" />
+    <meta
+      property="og:title"
+      content="QuickPrint — Scan. Upload. Get the Print."
+    />
+    <meta
+      property="og:description"
+      content="Scan the shop QR code, upload PDF/DOC/PPT/images, check live B&amp;W, color, and binding rates, and collect your printouts without waiting in line."
+    />
+    <meta
+      property="og:image"
+      content="https://res.cloudinary.com/dcsqj5jci/image/upload/v1796451653/hero-xerox-realistic.avif"
+    />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="900" />
+    <meta
+      property="og:image:alt"
+      content="QuickPrint photocopy counter handing over bound printouts beside a commercial copier"
+    />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="QuickPrint — Scan. Upload. Get the Print."
+    />
+    <meta
+      name="twitter:description"
+      content="Scan a shop QR code, send files from your phone, check exact xerox and binding rates, and collect prints fast."
+    />
+    <meta
+      name="twitter:image"
+      content="https://res.cloudinary.com/dcsqj5jci/image/upload/v1796451653/hero-xerox-realistic.avif"
+    />
+    <meta
+      name="twitter:image:alt"
+      content="QuickPrint photocopy counter handing over bound printouts beside a commercial copier"
+    />
+
+    <!-- Icons & Manifest -->
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
     <link rel="manifest" href="/manifest.json" />
-    <title>QuickPrint</title>
+
+    <!-- Performance Hints for External Origins -->
+    <link rel="preconnect" href="https://res.cloudinary.com" crossorigin />
+    <link rel="dns-prefetch" href="https://res.cloudinary.com" />
+
+    <!-- Structured Data (JSON-LD) for Google Rich Results -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "QuickPrint",
+        "url": "https://quick-print-frontend.vercel.app/",
+        "description": "Web platform for photocopy and print shops enabling QR-based file uploads, live B&W, color, and binding pricing, pickup codes, and automated file cleanup.",
+        "applicationCategory": "BusinessApplication",
+        "operatingSystem": "Web, Android, iOS, Windows, macOS",
+        "inLanguage": "en",
+        "author": {
+          "@type": "Person",
+          "name": "Krishna Kant Dwivedi"
+        },
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "INR"
+        }
+      }
+    </script>
   </head>
   <body>
+    <noscript>
+      You need to enable JavaScript to run QuickPrint. Scan a shop QR code,
+      upload documents or images, check live print and binding rates, and pick
+      up your printouts at the counter.
+    </noscript>
     <div id="root"></div>
     <script type="module" src="/src/index.jsx"></script>
   </body>

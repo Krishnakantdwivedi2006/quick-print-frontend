@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import ShopApiClient from "../api/shopAPI.js";
 import { useShopAuth } from "../context/authContext.jsx";
-import ShopHeader from "./ShopHeader.jsx";
+import CustomHeader from "../styles/CustomHeader.jsx";
 
 const themeStyles = {
   page: { backgroundColor: "var(--bg-page)", color: "var(--text-primary)" },
@@ -98,7 +98,7 @@ export default function ShopDetailPage() {
     setNotice("");
     try {
       const result = await ShopApiClient.updateShopName(nextName);
-      if (!setToken(result.token)) {
+      if (!setToken(result.accessToken || result.token, result.refreshToken || null)) {
         clearToken();
         navigate("/shop/login", { replace: true });
         return;
@@ -259,13 +259,18 @@ export default function ShopDetailPage() {
 
   return (
     <div className="qp-page flex min-h-screen flex-col" style={themeStyles.page}>
-      <ShopHeader title={shop.shopName} subtitle={shop?.ownerName.toUpperCase() || "Shop owner"}
-        actions={<button type="button" onClick={() => navigate(`/shop/${shop.shopSlug}/dashboard`)} className="rounded-xl border px-3 py-2 text-xs font-bold" style={themeStyles.border}>Dashboard</button>} />
+
+      <CustomHeader
+        title={shop.shopName}
+        subtitle={shop?.ownerName || "Shop owner"}
+        onBack
+        backLabel="Dashboard"
+      />
 
 
       <main className="mx-auto w-full max-w-3xl flex-1 space-y-6 px-4 py-6 sm:px-6 sm:py-8">
         <div>
-          
+
           <h1 className="mt-1 text-2xl font-extrabold tracking-tight sm:text-3xl">Manage your shop</h1>
           <p className="mt-1.5 text-sm" style={themeStyles.secondary}>
             Configure your public storefront identity, map coordinates, and account settings.

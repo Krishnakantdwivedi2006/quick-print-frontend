@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import ShopApiClient from "../api/shopAPI.js";
 import { useShopAuth } from "../context/authContext.jsx";
-import ShopHeader from "./ShopHeader.jsx";
+import CustomHeader from "../styles/CustomHeader.jsx";
 
 const themeStyles = {
   page: { backgroundColor: "var(--bg-page)", color: "var(--text-primary)" },
@@ -165,12 +165,14 @@ export default function ShopDescriptionPage({ shopSlug: propSlug }) {
     );
   }
 
-  // <p className="mb-2 inline-flex rounded-full border px-3 py-1 text-xs font-bold uppercase tracking-widest" style={themeStyles.secondarySoft}>Step 2 of 3 · Shop details</p>
-
   return (
     <div className="qp-page flex min-h-screen flex-col" style={themeStyles.page}>
-      <ShopHeader title={shopName} subtitle={` Pricing & options`} shopSlug={shopSlug}
-        actions={<button type="button" onClick={() => navigate(`/shop/${shopSlug}/dashboard`)} className="rounded-xl border px-3 py-2 text-xs font-bold" style={themeStyles.border}>Dashboard</button>} />
+      <CustomHeader
+        title={shopName}
+        subtitle={` Pricing & options`} shopSlug={shopSlug}
+        onBack
+        backLabel="Dashboard"
+      />
 
       <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-6 sm:px-6 sm:py-8">
         <div className="mb-6">

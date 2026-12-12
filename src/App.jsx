@@ -8,12 +8,18 @@ import "./styles/theme.css";
 import { AuthProvider } from "./context/authContext.jsx";
 import RequireShopAuth from "./context/RequireShopAuth.jsx";
 import { ThemeProvider } from "./context/themeContext.js";
+import { useEffect } from "react";
+import { ToastContainer, toast } from "react-toastify";
+import "react-toastify/dist/ReactToastify.css";
+import ShopRealtimeSync from "./components/ShopRealtimeSync.jsx";
+import CookieConsent from "./components/CookieConsent.jsx";
 
 import LandingPage from "./aboutApp/LandingPage.jsx";
 import NotFound from "./shop/NotFound.jsx";
 import LoadingSkeleton from "./components/LoadingSkeleton.jsx";
 
 const ShopDashboard = lazy(() => import("./shop/ShopDashboard.jsx"));
+const ShopNotificationsPage = lazy(() => import("./shop/ShopNotificationsPage.jsx"));
 const ShopLoginPage = lazy(() => import("./shop/ShopLoginPage.jsx"));
 const NearbyShopsPage = lazy(() => import("./aboutApp/NearbyShopsPage.jsx"));
 const AccountDetail = lazy(() => import("./shop/AccountDetail.jsx"));
@@ -31,11 +37,33 @@ function PageLoader() {
   return <LoadingSkeleton variant="page" label="Loading page" />;
 }
 
+function AppFeedback() {
+  useEffect(() => {
+    const onOffline = () => toast.error("Internet connection lost. Check your network.", { toastId: "qp-network-offline" });
+    const onOnline = () => {
+      toast.dismiss("qp-network-offline");
+      toast.success("Internet connection restored.", { toastId: "qp-network-online" });
+    };
+    if (typeof navigator !== "undefined" && !navigator.onLine) onOffline();
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+
+    return () => {
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+    };
+  }, []);
+  return null;
+}
+
 export default function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
         <BrowserRouter>
+          <AppFeedback />
+          <ShopRealtimeSync />
+          <CookieConsent />
           <Suspense fallback={<PageLoader />}>
             <Routes>
               <Route path="/" element={<LandingPage />} />
@@ -67,6 +95,10 @@ export default function App() {
                 element={<RequireShopAuth><ShopDashboard /></RequireShopAuth>}
               />
               <Route
+                path="/shop/:shopSlug/notifications"
+                element={<RequireShopAuth><ShopNotificationsPage /></RequireShopAuth>}
+              />
+              <Route
                 path="/shop/:shopSlug/subscription"
                 element={<RequireShopAuth><ShopSubscriptionPage /></RequireShopAuth>}
               />
@@ -77,6 +109,16 @@ export default function App() {
               <Route path="*" element={<NotFound />} />
             </Routes>
           </Suspense>
+          <ToastContainer
+            position="top-right"
+            autoClose={4200}
+            newestOnTop
+            closeOnClick
+            pauseOnFocusLoss
+            draggable
+            theme="colored"
+            limit={4}
+          />
         </BrowserRouter>
       </AuthProvider>
     </ThemeProvider>

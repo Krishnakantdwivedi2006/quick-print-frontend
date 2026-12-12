@@ -1,7 +1,9 @@
 import axios from "axios";
 import { parseAxiosResponse, normalizeAxiosError } from "../utils/apiErrorHandler";
 
-const BASE_URL = (import.meta.env.VITE_API_URL ).trim().replace(/\/+$/, "");
+const BASE_URL = String(import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
+const REFRESH_TOKEN_KEY = "qp_shop_refresh_token";
+let refreshInFlight = null;
 
 export const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
 
@@ -17,17 +19,31 @@ class ShopApiClient {
   static {
     ShopApiClient.client.interceptors.request.use(
       (config) => {
+        if (typeof navigator !== "undefined" && !navigator.onLine) {
+          const offlineError = new Error(
+            "No internet connection. Check your Wi-Fi or mobile data and try again."
+          );
+          offlineError.code = "ERR_NO_INTERNET";
+          offlineError.isOffline = true;
+          return Promise.reject(normalizeAxiosError(offlineError));
+        }
+
         const token = localStorage.getItem("qp_shop_token");
-        if (token && !config.headers?.Authorization) {
+        if (token && !config.skipShopAuth && !config.headers?.Authorization) {
           config.headers = {
             ...config.headers,
             Authorization: `Bearer ${token}`,
           };
         }
+
         const dashboardUnlock = sessionStorage.getItem("qp_dashboard_unlock");
         if (dashboardUnlock && !config.headers?.["X-Dashboard-Unlock"]) {
-          config.headers = { ...config.headers, "X-Dashboard-Unlock": dashboardUnlock };
+          config.headers = {
+            ...config.headers,
+            "X-Dashboard-Unlock": dashboardUnlock,
+          };
         }
+
         return config;
       },
       (error) => Promise.reject(normalizeAxiosError(error))
@@ -39,7 +55,56 @@ class ShopApiClient {
         response.data = parseAxiosResponse(response, response.config?.url || "");
         return response;
       },
-      (error) => Promise.reject(normalizeAxiosError(error))
+      async (error) => {
+        const originalRequest = error?.config;
+        const isRefreshRequest = String(originalRequest?.url || "").includes("/shop/auth/refresh");
+        if (error?.response?.status === 401 && originalRequest && !originalRequest._shopRetried && !isRefreshRequest) {
+          const refreshToken = localStorage.getItem(REFRESH_TOKEN_KEY);
+          if (refreshToken) {
+            originalRequest._shopRetried = true;
+            try {
+              if (!refreshInFlight) {
+                refreshInFlight = ShopApiClient.client.post(
+                  "/shop/auth/refresh",
+                  { refreshToken },
+                  { skipShopAuth: true }
+                ).then(({ data }) => {
+                  const accessToken = data?.accessToken || data?.token;
+                  if (!accessToken || !data?.refreshToken) throw new Error("The session refresh response was incomplete.");
+                  localStorage.setItem("qp_shop_token", accessToken);
+                  localStorage.setItem(REFRESH_TOKEN_KEY, data.refreshToken);
+                  window.dispatchEvent(new Event("qp:auth-updated"));
+                  return accessToken;
+                }).finally(() => { refreshInFlight = null; });
+              }
+              const accessToken = await refreshInFlight;
+              originalRequest.headers = { ...originalRequest.headers, Authorization: `Bearer ${accessToken}` };
+              return ShopApiClient.client(originalRequest);
+            } catch (refreshError) {
+              localStorage.removeItem("qp_shop_token");
+              localStorage.removeItem(REFRESH_TOKEN_KEY);
+              window.dispatchEvent(new Event("qp:auth-updated"));
+              return Promise.reject(normalizeAxiosError(refreshError));
+            }
+          }
+        }
+        const isOffline =
+          error?.isOffline ||
+          error?.code === "ERR_NO_INTERNET" ||
+          (typeof navigator !== "undefined" && !navigator.onLine);
+
+        if (isOffline) {
+          error.isOffline = true;
+          error.userMessage =
+            "No internet connection. Check your Wi-Fi or mobile data and try again.";
+        } else if (!error?.response) {
+          error.isOffline = false;
+          error.userMessage =
+            "Cannot reach the server. Check if the backend is running and reachable.";
+        }
+
+        return Promise.reject(normalizeAxiosError(error));
+      }
     );
   }
 
@@ -78,14 +143,16 @@ class ShopApiClient {
 
   static async getPublicShopBySlug(slug) {
     const safeSlug = encodeURIComponent(String(slug || "").trim());
-    const { data } = await ShopApiClient.client.get("/shops/" + safeSlug);
+    const { data } = await ShopApiClient.client.get("/shop/" + safeSlug);
     return data.shop;
   }
 
   static async getNearbyShops(latitude, longitude) {
-    const { data } = await ShopApiClient.client.get("/shops/nearby", {
+    console.log(latitude, longitude)
+    const { data } = await ShopApiClient.client.get("/shop/nearby", {
       params: { lat: latitude, lng: longitude },
     });
+    console.log(data)
     return data;
   }
 
@@ -95,7 +162,7 @@ class ShopApiClient {
     formData.append("order", JSON.stringify(order));
     for (const file of files || []) formData.append("files", file, file.name);
     const { data } = await ShopApiClient.client.post(
-      `/shops/${safeSlug}/orders`,
+      `/shop/${safeSlug}/orders`,
       formData,
       {
         headers: { "Content-Type": "multipart/form-data" },
@@ -106,18 +173,29 @@ class ShopApiClient {
     return data;
   }
 
+  static async createCustomerOrderRequest(slug, request) {
+    const safeSlug = encodeURIComponent(String(slug || "").trim());
+    const { data } = await ShopApiClient.client.post(`/shop/${safeSlug}/order-requests`, request);
+    return data;
+  }
+
+  static async submitInquiry(inquiry) {
+    const { data } = await ShopApiClient.client.post("/inquiries", inquiry);
+    return data;
+  }
+
   static async getCustomerOrderStatus(slug, orderId) {
-    const { data } = await ShopApiClient.client.get(`/shops/${encodeURIComponent(slug)}/orders/${encodeURIComponent(orderId)}`);
+    const { data } = await ShopApiClient.client.get(`/shop/${encodeURIComponent(slug)}/orders/${encodeURIComponent(orderId)}`);
     return data.order;
   }
 
   static async cancelCustomerOrder(slug, orderId) {
-    const { data } = await ShopApiClient.client.patch(`/shops/${encodeURIComponent(slug)}/orders/${encodeURIComponent(orderId)}/cancel`);
+    const { data } = await ShopApiClient.client.patch(`/shop/${encodeURIComponent(slug)}/orders/${encodeURIComponent(orderId)}/cancel`);
     return data.order;
   }
 
   static async verifyCustomerOrderPayment(slug, orderId, paymentResponse) {
-    const { data } = await ShopApiClient.client.post(`/shops/${encodeURIComponent(slug)}/orders/${encodeURIComponent(orderId)}/payment/verify`, paymentResponse);
+    const { data } = await ShopApiClient.client.post(`/shop/${encodeURIComponent(slug)}/orders/${encodeURIComponent(orderId)}/payment/verify`, paymentResponse);
     return data.order;
   }
 
@@ -175,7 +253,38 @@ class ShopApiClient {
   }
 
   static async getShopDashboard(offset = 0) {
-    const { data } = await ShopApiClient.client.get("/shop/dashboard", { params: { offset } });
+    const response = await ShopApiClient.client.get("/shop/dashboard", { params: { offset } });
+    console.log("Shop dashboard response:", response);
+    return response.data;
+  }
+
+  static async getShopOrderRequests() {
+    const { data } = await ShopApiClient.client.get("/shop/order-requests");
+    return data;
+  }
+
+  static async updateShopOrderRequestStatus(requestId, status) {
+    const { data } = await ShopApiClient.client.patch(
+      `/shop/order-requests/${encodeURIComponent(requestId)}`,
+      { status }
+    );
+    return data.request;
+  }
+
+  static async getShopNotifications() {
+    const { data } = await ShopApiClient.client.get("/shop/notifications");
+    return data;
+  }
+
+  static async markShopNotificationRead(notificationId) {
+    const { data } = await ShopApiClient.client.patch(
+      `/shop/notifications/${encodeURIComponent(notificationId)}/read`
+    );
+    return data.notification;
+  }
+
+  static async markAllShopNotificationsRead() {
+    const { data } = await ShopApiClient.client.patch("/shop/notifications/read-all");
     return data;
   }
 
@@ -215,6 +324,11 @@ class ShopApiClient {
     return data;
   }
 
+  static async archiveCancelledShopOrder(orderId) {
+    const { data } = await ShopApiClient.client.delete(`/shop/orders/${encodeURIComponent(orderId)}`);
+    return data;
+  }
+
   static async markCashOrderPaid(orderId) {
     const { data } = await ShopApiClient.client.patch(
       `/shop/orders/${encodeURIComponent(orderId)}/cash-payment`
@@ -222,13 +336,27 @@ class ShopApiClient {
     return data;
   }
 
-  static async createSubscriptionCheckout(planType) {
-    const { data } = await ShopApiClient.client.post("/shop/subscriptions/checkout", { planType });
+  static async getSubscriptionOverview(shopSlug) {
+    const safeSlug = encodeURIComponent(String(shopSlug || "").trim());
+    const { data } = await ShopApiClient.client.get(`/shop/${safeSlug}/subscriptions`);
+    return data;
+  }
+
+  static async createSubscriptionCheckout(planType, shopSlug) {
+    const safeSlug = encodeURIComponent(String(shopSlug || "").trim());
+    const { data } = await ShopApiClient.client.post(
+      `/shop/${safeSlug}/subscriptions/checkout`,
+      { planType }
+    );
     return data.checkout;
   }
 
-  static async verifySubscriptionPayment(paymentData) {
-    const { data } = await ShopApiClient.client.post("/shop/subscriptions/verify", paymentData);
+  static async verifySubscriptionPayment(paymentData, shopSlug) {
+    const safeSlug = encodeURIComponent(String(shopSlug || "").trim());
+    const { data } = await ShopApiClient.client.post(
+      `/shop/${safeSlug}/subscriptions/verify`,
+      paymentData
+    );
     return data.subscription;
   }
 
@@ -237,6 +365,7 @@ class ShopApiClient {
 
     return data;
   }
+
 }
 
 export default ShopApiClient;

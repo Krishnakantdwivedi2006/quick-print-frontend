@@ -1,3 +1,5 @@
+import { toast } from "react-toastify";
+
 export class ApiError extends Error {
   constructor(message, { status = 0, code = "", field = "", raw = null } = {}) {
     super(message);
@@ -68,8 +70,26 @@ export function normalizeAxiosError(error, fallbackEndpoint = "") {
   const response = error?.response;
 
   if (!response) {
+    const isOffline =
+      error?.isOffline === true ||
+      error?.code === "ERR_NO_INTERNET" ||
+      (typeof navigator !== "undefined" && !navigator.onLine);
+
+    if (isOffline) {
+      const apiErr = new ApiError(
+        "No internet connection. Check your Wi-Fi or mobile data and try again.",
+        {
+          status: 0,
+          code: "NO_INTERNET",
+          raw: error,
+        }
+      );
+      apiErr.isOffline = true;
+      return apiErr;
+    }
+
     const isTimeout = error?.code === "ECONNABORTED";
-    return new ApiError(
+    const apiErr = new ApiError(
       isTimeout
         ? "Request timed out. Please try again."
         : "Cannot reach the server. Check if the backend is running and reachable.",
@@ -79,6 +99,8 @@ export function normalizeAxiosError(error, fallbackEndpoint = "") {
         raw: error,
       }
     );
+    apiErr.isOffline = false;
+    return apiErr;
   }
 
   const status = response.status || 0;
@@ -109,8 +131,8 @@ export function normalizeAxiosError(error, fallbackEndpoint = "") {
 
   return new ApiError(
     payload?.message ||
-      payload?.error ||
-      getStatusFallbackMessage(status, endpoint),
+    payload?.error ||
+    getStatusFallbackMessage(status, endpoint),
     {
       status,
       code: payload?.code || `HTTP_${status}`,
@@ -120,9 +142,6 @@ export function normalizeAxiosError(error, fallbackEndpoint = "") {
   );
 }
 
-/**
- * Validates an Axios response object (for example inside an interceptor or direct call).
- */
 export function parseAxiosResponse(response, endpoint = "") {
   const resolvedEndpoint = endpoint || response?.config?.url || "";
   const status = response?.status || 200;
@@ -174,6 +193,8 @@ export function reportApiError(
   if (typeof setStatusBanner === "function") {
     setStatusBanner({ type: "error", text: message });
   }
+
+  toast.error(message);
 
   return message;
 }

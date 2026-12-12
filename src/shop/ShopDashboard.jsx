@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import "./Admin.css";
 import { useShopAuth } from "../context/authContext.jsx";
 import { useTheme } from "../context/themeContext.js";
 import { QRCodeSVG } from "qrcode.react";
-import ShopHeader from "./ShopHeader.jsx";
+import CustomHeader from "../styles/CustomHeader.jsx";
 import { SunIcon, MoonIcon, LockIcon, UnlockIcon } from "../icons/ShopIcons.jsx";
 import { browserCanRequestPrinter, printOrderFiles, requestPrinterAccess } from "../utils/printerSupport.js";
 import ShopApiClient from "../api/shopAPI.js";
 import LoadingSkeleton from "../components/LoadingSkeleton.jsx";
-import { io } from "socket.io-client";
+import { toast } from "react-toastify";
+import { getShopDashboardSnapshot, saveShopDashboardSnapshot, subscribeShopDashboardSnapshot } from "../api/shopDashboardCache.js";
+import { formatDisplayName } from "../utils/displayFormat.js";
+import { getOrderStatusMeta, getOrderStatusStyle, isCancelledOrder, normalizeOrderStatus } from "../utils/orderStatuses.js";
 import {
   PricingIcon,
   BankAccountIcon,
@@ -18,11 +21,17 @@ import {
 } from "../icons/ShopIcons";
 
 const FILTERS = [
-  { id: "ALL", label: "All orders" },
-  { id: "QUEUED", label: "Ready to print" },
-  { id: "PRINTED", label: "Printed" },
-  { id: "COMPLETED", label: "Picked up" },
-  { id: "WAITING_PAYMENT", label: "Payment pending" },
+  { id: "ALL", label: "Active & completed" },
+  { id: "PENDING_PAYMENT", label: "Unpaid" },
+  { id: "ORDER_PLACED", label: "New" },
+  { id: "ACCEPTED", label: "Accepted" },
+  { id: "PRINTING", label: "Printing" },
+  { id: "FINISHING", label: "Finishing" },
+  { id: "READY_FOR_PICKUP", label: "Ready" },
+  { id: "OUT_FOR_DELIVERY", label: "Delivery" },
+  { id: "COMPLETED", label: "Completed" },
+  { id: "ON_HOLD", label: "Action required" },
+  { id: "CANCELLED", label: "Cancelled" },
 ];
 
 const styles = {
@@ -65,16 +74,11 @@ const styles = {
   overlay: { backgroundColor: "rgba(0, 0, 0, 0.58)" },
 };
 
-function normalizeOrderStatus(order) {
-  const rawStatus = String(order.orderStatus || "").trim().toUpperCase();
-  const payment = String(order.paymentStatus || "").trim().toUpperCase();
-
-  if (rawStatus === "COMPLETED" || rawStatus === "PICKED_UP") return "COMPLETED";
-  if (["PRINTED", "READY", "READY_FOR_PICKUP", "AUTO_PRINTED"].includes(rawStatus)) {
-    return "PRINTED";
-  }
-  if (["CANCELLED", "CANCELED"].includes(rawStatus)) return "CANCELLED";
-  return payment === "PAID" ? "QUEUED" : "WAITING_PAYMENT";
+function matchesStatusFilter(order, filterId) {
+  const status = normalizeOrderStatus(order);
+  if (filterId === "ALL") return !isCancelledOrder(status);
+  if (filterId === "CANCELLED") return isCancelledOrder(status);
+  return status === filterId;
 }
 
 function formatAmount(amount) {
@@ -123,6 +127,16 @@ function getPrintOptions(file) {
   const paper = options.paperSize ?? options.paper_size ?? options.size;
   const duplex = options.duplex ?? options.doubleSided ?? options.double_sided;
   const binding = options.binding ?? options.bindingType ?? options.binding_type;
+  const pageSelection = options.pageSelection ?? options.page_selection ?? {};
+  const pageMode = String(pageSelection.mode ?? "ALL").toUpperCase();
+  const pageSelectionLabel =
+    pageMode === "ODD"
+      ? "Odd pages"
+      : pageMode === "EVEN"
+        ? "Even pages"
+        : pageMode === "CUSTOM"
+          ? `Pages ${Number(pageSelection.from) || 1}–${Number(pageSelection.to) || "end"}`
+          : "All pages";
   const colorValue = String(color ?? "").toLowerCase();
   const sideValue = String(duplex ?? "").toLowerCase();
 
@@ -149,6 +163,7 @@ function getPrintOptions(file) {
             ? "Single-sided"
             : duplex || "Not specified",
     binding: binding ? String(binding).replaceAll("_", " ") : "None",
+    pageSelection: pageSelectionLabel,
   };
 }
 
@@ -186,20 +201,31 @@ function getFilePreviewMeta(file) {
 export default function ShopDashboard() {
   const navigate = useNavigate();
   const { shopSlug: routeSlug } = useParams();
-  const { isAuthenticated, clearToken } = useShopAuth();
+  const { isAuthenticated, clearToken, user } = useShopAuth();
+  const dashboardSnapshot = useSyncExternalStore(
+    subscribeShopDashboardSnapshot,
+    () => getShopDashboardSnapshot(user?.shopId),
+    () => null
+  );
+  const initialSnapshot = getShopDashboardSnapshot(user?.shopId);
   const { theme, toggleTheme } = useTheme();
   const darkMode = theme === "dark";
 
-  const [shopInfo, setShopInfo] = useState(null);
-  const [orders, setOrders] = useState([]);
-  const [hasMoreOrders, setHasMoreOrders] = useState(false);
+  const [shopInfo, setShopInfo] = useState(initialSnapshot?.shop || null);
+  const [orders, setOrders] = useState(initialSnapshot?.orders || []);
+  const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
+  const [hasMoreOrders, setHasMoreOrders] = useState(Boolean(initialSnapshot?.hasMoreOrders));
   const [loadingOlderOrders, setLoadingOlderOrders] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialSnapshot);
   const [saving, setSaving] = useState(false);
+  const [pendingOrderActions, setPendingOrderActions] = useState({});
   const [dashboardError, setDashboardError] = useState("");
+  const [dashboardAccessChecked, setDashboardAccessChecked] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [dashboardLocked, setDashboardLocked] = useState(false);
+  const [adminLocked, setAdminLocked] = useState(false);
+  const [adminLockReason, setAdminLockReason] = useState("");
   const [passcodeConfigured, setPasscodeConfigured] = useState(false);
   const [passcodeInput, setPasscodeInput] = useState("");
   const [passcodeConfirm, setPasscodeConfirm] = useState("");
@@ -211,6 +237,7 @@ export default function ShopDashboard() {
   const autoPrintedOrders = useRef(new Set());
   const printerAlertedOrders = useRef(new Set());
   const ordersRef = useRef([]);
+  const dashboardRequestRef = useRef(null);
   const [dateScope, setDateScope] = useState("today");
   const [selectedDate, setSelectedDate] = useState(new Date().toLocaleDateString("en-CA"));
   const [confirmModal, setConfirmModal] = useState(null);
@@ -219,47 +246,105 @@ export default function ShopDashboard() {
   const [shareNotice, setShareNotice] = useState("");
   const qrContainerRef = useRef(null);
 
-  const loadDashboard = useCallback(async () => {
+  const loadDashboard = useCallback(async (force = false) => {
     if (!isAuthenticated) {
       clearToken();
       navigate("/shop/login", { replace: true });
       return;
     }
+    if (!force && dashboardRequestRef.current) return dashboardRequestRef.current;
 
-    setLoading(true);
-    setDashboardError("");
-    try {
-      const lockState = await ShopApiClient.getDashboardLockStatus();
-      setPasscodeConfigured(Boolean(lockState.passcodeConfigured));
-      if (lockState.locked) {
-        setDashboardLocked(true);
-        return;
-      }
-      setDashboardLocked(false);
-      const result = await ShopApiClient.getShopDashboard();
-      if (!result?.shop?.id) throw new Error("The server returned no shop profile.");
-      setShopInfo(result.shop);
-      setOrders(Array.isArray(result.orders) ? result.orders : []);
-      setHasMoreOrders(Boolean(result.hasMoreOrders));
-      if (routeSlug && result.shop.shopSlug && routeSlug !== result.shop.shopSlug) {
-        navigate(`/shop/${result.shop.shopSlug}/dashboard`, { replace: true });
-      }
-    } catch (error) {
-      if (error?.status === 423 || error?.code === "DASHBOARD_LOCKED") {
-        setDashboardLocked(true);
+    const request = (async () => {
+      setLoading(true);
+      setDashboardError("");
+      try {
+        const lockState = await ShopApiClient.getDashboardLockStatus();
+        setDashboardAccessChecked(true);
+        setAdminLocked(Boolean(lockState.adminLocked));
+        setAdminLockReason(lockState.adminLockReason || "");
+        setPasscodeConfigured(Boolean(lockState.passcodeConfigured));
+        if (lockState.adminLocked) {
+          sessionStorage.removeItem("qp_dashboard_live");
+          sessionStorage.removeItem("qp_dashboard_unlock");
+          window.dispatchEvent(new Event("qp:dashboard-unlock-changed"));
+          setDashboardLocked(false);
+          return;
+        }
+        if (lockState.locked) {
+          sessionStorage.removeItem("qp_dashboard_live");
+          window.dispatchEvent(new Event("qp:dashboard-unlock-changed"));
+          setDashboardLocked(true);
+          return;
+        }
+        sessionStorage.setItem("qp_dashboard_live", "true");
+        window.dispatchEvent(new Event("qp:dashboard-unlock-changed"));
+        setDashboardLocked(false);
+        const cached = getShopDashboardSnapshot(user?.shopId);
+        if (!force && cached?.shop?.id) {
+          setShopInfo(cached.shop);
+          setOrders(cached.orders);
+          setHasMoreOrders(cached.hasMoreOrders);
+          return;
+        }
+        const result = await ShopApiClient.getShopDashboard();
+        if (!result?.shop?.id) throw new Error("The server returned no shop profile.");
+        const snapshot = {
+          shop: result.shop,
+          orders: Array.isArray(result.orders) ? result.orders : [],
+          hasMoreOrders: Boolean(result.hasMoreOrders),
+        };
+        saveShopDashboardSnapshot(user?.shopId || result.shop.id, snapshot);
+        setShopInfo(snapshot.shop);
+        setOrders(snapshot.orders);
+        setHasMoreOrders(snapshot.hasMoreOrders);
+        if (routeSlug && result.shop.shopSlug && routeSlug !== result.shop.shopSlug) {
+          navigate(`/shop/${result.shop.shopSlug}/dashboard`, { replace: true });
+        }
+      } catch (error) {
+        setDashboardAccessChecked(true);
+        if (error?.code === "SHOP_ADMIN_LOCKED") {
+          setAdminLocked(true);
+          setAdminLockReason(error.message || "Your shop dashboard has been locked by an administrator.");
+          return;
+        }
+        if (error?.status === 423 || error?.code === "DASHBOARD_LOCKED") {
+          setDashboardLocked(true);
+          return;
+        }
+        if (error?.status === 401 || error?.status === 403) {
+          clearToken();
+          navigate("/shop/login", { replace: true });
+          return;
+        }
+        setDashboardError(error?.message || "Could not load your shop dashboard.");
+      } finally {
         setLoading(false);
-        return;
       }
-      if (error?.status === 401 || error?.status === 403) {
-        clearToken();
-        navigate("/shop/login", { replace: true });
-        return;
-      }
-      setDashboardError(error?.message || "Could not load your shop dashboard.");
-    } finally {
-      setLoading(false);
-    }
-  }, [clearToken, isAuthenticated, navigate, routeSlug]);
+    })();
+    dashboardRequestRef.current = request;
+    try { await request; }
+    finally { if (dashboardRequestRef.current === request) dashboardRequestRef.current = null; }
+  }, [clearToken, isAuthenticated, navigate, routeSlug, user?.shopId]);
+
+  useEffect(() => {
+    const handleAdminLock = (event) => {
+      setAdminLockReason(event.detail?.reason || "Your shop dashboard has been locked by an administrator.");
+      setAdminLocked(true);
+      setDashboardLocked(false);
+    };
+    const handleAdminUnlock = () => {
+      setAdminLocked(false);
+      setAdminLockReason("");
+      setDashboardAccessChecked(false);
+      void loadDashboard(true);
+    };
+    window.addEventListener("qp:shop-admin-locked", handleAdminLock);
+    window.addEventListener("qp:shop-admin-unlocked", handleAdminUnlock);
+    return () => {
+      window.removeEventListener("qp:shop-admin-locked", handleAdminLock);
+      window.removeEventListener("qp:shop-admin-unlocked", handleAdminUnlock);
+    };
+  }, [loadDashboard]);
 
   const loadOlderOrders = async () => {
     if (loadingOlderOrders || !hasMoreOrders) return;
@@ -281,8 +366,43 @@ export default function ShopDashboard() {
   };
 
   useEffect(() => {
+    if (!dashboardAccessChecked || dashboardLocked || adminLocked || !shopInfo?.id) return undefined;
+    const loadUnreadCount = async () => {
+      try {
+        const [result, requestResult] = await Promise.all([
+          ShopApiClient.getShopNotifications(),
+          ShopApiClient.getShopOrderRequests().catch(() => ({ requests: [] })),
+        ]);
+        const knownRequestIds = new Set((result.notifications || []).map((item) => item.metadata?.requestId).filter(Boolean));
+        const legacyUnreadCount = (requestResult.requests || []).filter((item) => item.status === "NEW" && !knownRequestIds.has(item.id)).length;
+        setUnreadNotificationCount(Number(result.unreadCount || 0) + legacyUnreadCount);
+      } catch { /* The notifications page shows a retryable error if it cannot load. */ }
+    };
+    void loadUnreadCount();
+    window.addEventListener("qp:shop-notification", loadUnreadCount);
+    window.addEventListener("qp:shop-notifications-read", loadUnreadCount);
+    return () => {
+      window.removeEventListener("qp:shop-notification", loadUnreadCount);
+      window.removeEventListener("qp:shop-notifications-read", loadUnreadCount);
+    };
+  }, [adminLocked, dashboardAccessChecked, dashboardLocked, shopInfo?.id]);
+
+  useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
+
+  useEffect(() => {
+    if (!dashboardSnapshot) return;
+    setShopInfo(dashboardSnapshot.shop);
+    setOrders(dashboardSnapshot.orders);
+    setHasMoreOrders(dashboardSnapshot.hasMoreOrders);
+  }, [dashboardSnapshot]);
+
+  useEffect(() => {
+    if (shopInfo && Array.isArray(orders)) {
+      saveShopDashboardSnapshot(user?.shopId || shopInfo.id, { shop: shopInfo, orders, hasMoreOrders });
+    }
+  }, [hasMoreOrders, orders, shopInfo, user?.shopId]);
 
   useEffect(() => {
     if (!shopInfo) return;
@@ -290,52 +410,51 @@ export default function ShopDashboard() {
     else if (!shopInfo.isVerified) navigate("/shop/onboarding/description", { replace: true });
   }, [navigate, shopInfo]);
 
-  useEffect(() => {
-    if (!isAuthenticated || !shopInfo?.id || dashboardLocked) return undefined;
-    const token = localStorage.getItem("qp_shop_token");
-    if (!token) return undefined;
-    const configuredApiUrl = (import.meta.env.VITE_API_URL || window.location.origin).trim();
-    let socketOrigin;
-    try {
-      socketOrigin = new URL(configuredApiUrl, window.location.origin).origin;
-    } catch {
-      socketOrigin = window.location.origin;
-    }
-
-    const socket = io(socketOrigin, { auth: { token, dashboardUnlock: sessionStorage.getItem("qp_dashboard_unlock") || "" }, withCredentials: false });
-    socket.on("new_order", (order) => {
-      setShopNotice(`New order received from ${order?.customerName || "a customer"}.`);
-      void loadDashboard();
-    });
-    socket.on("order_status_update", () => { void loadDashboard(); });
-    socket.on("subscription_limit_reached", () => {
-      setShopNotice("Today’s 5 free online orders have been used. Choose a subscription to continue.");
-      navigate(`/shop/${shopInfo.shopSlug}/subscription`);
-    });
-    socket.on("connect_error", () => {
-      // Dashboard polling/manual refresh remains available if realtime is offline.
-    });
-    return () => socket.disconnect();
-  }, [dashboardLocked, isAuthenticated, loadDashboard, shopInfo?.id]);
-
   useEffect(() => { ordersRef.current = orders; }, [orders]);
+
+  const autoPrintOrder = useCallback(async (order) => {
+    if (autoPrintedOrders.current.has(order.id)) return;
+    autoPrintedOrders.current.add(order.id);
+    setPendingOrderActions((current) => ({ ...current, [order.id]: "auto-print" }));
+    try {
+      const result = await ShopApiClient.updateShopOrderStatus(order.id, "PRINTING");
+      if (Array.isArray(result.orders)) setOrders(result.orders);
+      else setOrders((current) => current.map((item) => item.id === order.id ? { ...item, orderStatus: "PRINTING" } : item));
+      toast.info("Printing has started.");
+      await printOrderFiles({ ...order, orderStatus: "PRINTING" });
+    } catch (error) {
+      autoPrintedOrders.current.delete(order.id);
+      if (error?.status === 401 || error?.status === 403) {
+        clearToken();
+        navigate("/shop/login", { replace: true });
+        return;
+      }
+      setDashboardError(error?.message || "Could not start automatic printing.");
+      toast.error(error?.message || "Could not start automatic printing.");
+    } finally {
+      setPendingOrderActions((current) => {
+        const next = { ...current };
+        delete next[order.id];
+        return next;
+      });
+    }
+  }, [clearToken, navigate]);
 
   useEffect(() => {
     if (!shopInfo?.autoPrintPaid) return;
-    const readyOrders = orders.filter((order) => String(order.paymentStatus).toUpperCase() === "PAID" && normalizeOrderStatus(order) === "QUEUED");
+    const readyOrders = orders.filter((order) => String(order.paymentStatus).toUpperCase() === "PAID" && normalizeOrderStatus(order) === "ORDER_PLACED");
     for (const order of readyOrders) {
       if (autoPrintedOrders.current.has(order.id)) continue;
       if (!printerDevice) {
         if (!printerAlertedOrders.current.has(order.id)) {
           printerAlertedOrders.current.add(order.id);
-          window.alert("Printer not found. Connect a supported printer in Printer setup, then use Print files on the order.");
+          toast.error("Printer not found. Connect a supported printer in Printer setup, then choose Print order.");
         }
       } else {
-        autoPrintedOrders.current.add(order.id);
-        printOrderFiles(order);
+        void autoPrintOrder(order);
       }
     }
-  }, [orders, printerDevice, shopInfo?.autoPrintPaid]);
+  }, [autoPrintOrder, orders, printerDevice, shopInfo?.autoPrintPaid]);
 
   const handleLogout = () => {
     clearToken();
@@ -348,6 +467,8 @@ export default function ShopDashboard() {
     try {
       await ShopApiClient.lockDashboard();
       sessionStorage.removeItem("qp_dashboard_unlock");
+      sessionStorage.removeItem("qp_dashboard_live");
+      window.dispatchEvent(new Event("qp:dashboard-unlock-changed"));
       setDashboardLocked(true);
       setPasscodeInput("");
     } catch (error) { setLockError(error?.message || "Could not lock the dashboard."); }
@@ -362,13 +483,13 @@ export default function ShopDashboard() {
       setPrinterDialogOpen(false);
       setPrinterNotice(`${label} is connected for this browser session.`);
       if (shopInfo?.autoPrintPaid) {
-        for (const order of ordersRef.current.filter((item) => String(item.paymentStatus).toUpperCase() === "PAID" && normalizeOrderStatus(item) === "QUEUED")) {
-          if (!autoPrintedOrders.current.has(order.id)) { autoPrintedOrders.current.add(order.id); printOrderFiles(order); }
+        for (const order of ordersRef.current.filter((item) => String(item.paymentStatus).toUpperCase() === "PAID" && normalizeOrderStatus(item) === "ORDER_PLACED")) {
+          if (!autoPrintedOrders.current.has(order.id)) void autoPrintOrder(order);
         }
       }
     } catch (error) {
       setPrinterNotice(error?.message || "Printer not found. Check the connection and try again.");
-      window.alert(error?.message || "Printer not found. Check the connection and try again.");
+      toast.error(error?.message || "Printer not found. Check the connection and try again.");
     }
   };
 
@@ -377,6 +498,8 @@ export default function ShopDashboard() {
     try {
       const result = await ShopApiClient.unlockDashboard(passcodeInput);
       sessionStorage.setItem("qp_dashboard_unlock", result.unlockToken);
+      sessionStorage.setItem("qp_dashboard_live", "true");
+      window.dispatchEvent(new Event("qp:dashboard-unlock-changed"));
       setPasscodeInput(""); setDashboardLocked(false);
       await loadDashboard();
     } catch (error) { setLockError(error?.message || "Passcode could not be verified."); }
@@ -388,8 +511,12 @@ export default function ShopDashboard() {
     try {
       const result = await ShopApiClient.setDashboardPasscode(passcodeInput);
       sessionStorage.setItem("qp_dashboard_unlock", result.unlockToken);
+      sessionStorage.setItem("qp_dashboard_live", "true");
+      window.dispatchEvent(new Event("qp:dashboard-unlock-changed"));
       await ShopApiClient.lockDashboard();
       sessionStorage.removeItem("qp_dashboard_unlock");
+      sessionStorage.removeItem("qp_dashboard_live");
+      window.dispatchEvent(new Event("qp:dashboard-unlock-changed"));
       setPasscodeConfigured(true); setDashboardLocked(true); setSetPasscodeOpen(false);
       setPasscodeInput(""); setPasscodeConfirm("");
     } catch (error) { setLockError(error?.message || "Could not save the passcode."); }
@@ -446,7 +573,7 @@ export default function ShopDashboard() {
   };
 
   const updateOrderStatus = async (order, status) => {
-    setSaving(true);
+    setPendingOrderActions((current) => ({ ...current, [order.id]: `status:${status}` }));
     setDashboardError("");
     try {
       const result = await ShopApiClient.updateShopOrderStatus(order.id, status);
@@ -456,7 +583,9 @@ export default function ShopDashboard() {
         for (const item of incoming) merged.set(item.id, item);
         return [...merged.values()].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
       });
-      setShopNotice(status === "COMPLETED" ? "Order marked as picked up." : status === "CANCELLED" ? "Order removed from the active queue." : "Order marked as printed.");
+      const statusLabel = getOrderStatusMeta(status, "shop").label;
+      setShopNotice(`Order updated: ${statusLabel}.`);
+      toast.success(`Order updated: ${statusLabel}.`);
     } catch (error) {
       if (error?.status === 401 || error?.status === 403) {
         clearToken();
@@ -464,56 +593,76 @@ export default function ShopDashboard() {
         return;
       }
       setDashboardError(error?.message || "Could not update this order.");
+      toast.error(error?.message || "Could not update this order.");
     } finally {
-      setSaving(false);
+      setPendingOrderActions((current) => {
+        const next = { ...current };
+        delete next[order.id];
+        return next;
+      });
     }
   };
 
-  const printCashOrder = (order) => {
-    if (String(order.paymentMethod).toUpperCase() !== "CASH" || String(order.paymentStatus).toUpperCase() !== "PAID") return;
+  const archiveCancelledOrder = async (order) => {
+    setPendingOrderActions((current) => ({ ...current, [order.id]: "archive" }));
+    setDashboardError("");
+    try {
+      const result = await ShopApiClient.archiveCancelledShopOrder(order.id);
+      setOrders(Array.isArray(result.orders) ? result.orders : (current) => current.filter((item) => item.id !== order.id));
+      setShopNotice("Cancelled order removed from this dashboard list.");
+      toast.info("Cancelled order removed from this dashboard list.");
+    } catch (error) {
+      setDashboardError(error?.message || "Could not remove this cancelled order.");
+      toast.error(error?.message || "Could not remove this cancelled order.");
+    } finally {
+      setPendingOrderActions((current) => {
+        const next = { ...current };
+        delete next[order.id];
+        return next;
+      });
+    }
+  };
+
+  const printOrderReceipt = (order) => {
+    const method = String(order.paymentMethod || "").toUpperCase();
+    const paid = String(order.paymentStatus || "").toUpperCase() === "PAID";
+    if (method === "ONLINE" && !paid) return;
     const popup = window.open("", "_blank", "width=720,height=820");
-    if (!popup) { setDashboardError("Allow pop-ups to print this order."); return; }
+    if (!popup) { setDashboardError("Allow pop-ups to print the order receipt."); return; }
     const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
     const files = (order.files || []).map((file) => `<li>${escape(file.name)} — ${Number(file.pageCount) || 0} pages × ${Number(file.copies) || 1}</li>`).join("");
-    popup.document.write(`<title>Order ${escape(order.pickupCode)}</title><main style="font:16px Arial;padding:28px"><h1>Print order</h1><p>Pickup code: <b>${escape(order.pickupCode)}</b></p><p>Customer: ${escape(order.customerName)}</p><p>Total: ${escape(formatAmount(order.totalAmount))} · Cash received</p><p>Placed: ${escape(formatDateTime(order.createdAt))}</p><ul>${files}</ul><script>window.onload=()=>window.print()<\/script></main>`);
+    const paymentLabel = method === "CASH" ? (paid ? "Cash received" : "Cash due at pickup") : "Paid online";
+    popup.document.write(`<title>Order receipt ${escape(order.pickupCode)}</title><main style="font:16px Arial;padding:28px"><h1>Order receipt</h1><p>Pickup code: <b>${escape(order.pickupCode)}</b></p><p>Customer: ${escape(formatDisplayName(order.customerName))}</p><p>Total: ${escape(formatAmount(order.totalAmount))} · ${paymentLabel}</p><p>Placed: ${escape(formatDateTime(order.createdAt))}</p><ul>${files}</ul><script>window.onload=()=>window.print()<\/script></main>`);
     popup.document.close();
   };
 
   const markCashOrderPaid = async (order) => {
-    // Open during the user's click so popup blockers allow the receipt after payment is confirmed.
-    const receiptWindow = window.open("", "_blank", "width=720,height=820");
-    if (receiptWindow) {
-      receiptWindow.document.write("<title>Confirming payment</title><main style='font:16px Arial;padding:28px'>Confirming cash payment…</main>");
-    }
-    setSaving(true);
+    setPendingOrderActions((current) => ({ ...current, [order.id]: "collect-cash" }));
     setDashboardError("");
     try {
       const result = await ShopApiClient.markCashOrderPaid(order.id);
       const incoming = Array.isArray(result.orders) ? result.orders : [];
       setOrders((current) => {
-        const merged = new Map(current.map((item) => [item.id, item.id === order.id ? { ...item, orderStatus: "QUEUED", paymentStatus: "PAID" } : item]));
+        const merged = new Map(current.map((item) => [item.id, item.id === order.id ? { ...item, orderStatus: "ORDER_PLACED", paymentStatus: "PAID" } : item]));
         for (const item of incoming) merged.set(item.id, item);
         return [...merged.values()].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
       });
-      setShopNotice("Cash payment confirmed. The order slip is printing.");
-      if (receiptWindow && !receiptWindow.closed) {
-        const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
-        const files = (order.files || []).map((file) => `<li>${escape(file.name)} — ${Number(file.pageCount) || 0} pages × ${Number(file.copies) || 1}</li>`).join("");
-        receiptWindow.document.write(`<title>Order ${escape(order.pickupCode)}</title><main style="font:16px Arial;padding:28px"><h1>Order receipt</h1><p>Pickup code: <b>${escape(order.pickupCode)}</b></p><p>Customer: ${escape(order.customerName)}</p><p>Total: ${escape(formatAmount(order.totalAmount))} · Cash received</p><p>Placed: ${escape(formatDateTime(order.createdAt))}</p><ul>${files}</ul><script>window.onload=()=>window.print()<\/script></main>`);
-        receiptWindow.document.close();
-      } else {
-        setDashboardError("Payment was confirmed. Allow pop-ups to print the order slip.");
-      }
+      setShopNotice("Cash collected and payment recorded.");
+      toast.success("Cash collected and payment recorded.");
     } catch (error) {
-      receiptWindow?.close();
       if (error?.status === 401 || error?.status === 403) {
         clearToken();
         navigate("/shop/login", { replace: true });
         return;
       }
       setDashboardError(error?.message || "Could not confirm cash payment.");
+      toast.error(error?.message || "Could not confirm cash payment.");
     } finally {
-      setSaving(false);
+      setPendingOrderActions((current) => {
+        const next = { ...current };
+        delete next[order.id];
+        return next;
+      });
     }
   };
 
@@ -530,20 +679,48 @@ export default function ShopDashboard() {
     return localDate === new Date().toLocaleDateString("en-CA");
   }), [dateScope, orders, selectedDate]);
   const visibleOrders = useMemo(() => dateOrders.filter((order) =>
-    statusFilter === "ALL" || normalizeOrderStatus(order) === statusFilter
+    matchesStatusFilter(order, statusFilter)
   ), [dateOrders, statusFilter]);
 
-  const queuedCount = dateOrders.filter((order) => normalizeOrderStatus(order) === "QUEUED").length;
+  const queuedCount = dateOrders.filter((order) => normalizeOrderStatus(order) === "ORDER_PLACED").length;
   const paidRevenue = dateOrders
     .filter((order) => String(order.paymentStatus || "").toUpperCase() === "PAID")
     .reduce((sum, order) => sum + (Number(order.totalAmount) || 0), 0);
-  const shopName = shopInfo?.shopName || "";
+  const shopName = formatDisplayName(shopInfo?.shopName);
   const shopInitial = Array.from(shopName.trim())[0]?.toUpperCase() || "S";
   const customerLink = shopInfo?.shopSlug
     ? new URL("/shop/" + encodeURIComponent(shopInfo.shopSlug), window.location.origin).toString()
     : "";
 
   if (!isAuthenticated) return null;
+
+  if (!dashboardAccessChecked) {
+    return (
+      <main className="qp-page min-h-screen flex items-center justify-center p-6" style={styles.page}>
+        <LoadingSkeleton variant="panel" label="Checking shop dashboard access" />
+      </main>
+    );
+  }
+
+  if (adminLocked) {
+    return (
+      <main className="qp-page min-h-screen flex items-center justify-center p-6" style={styles.page}>
+        <section className="w-full max-w-lg rounded-3xl border p-7 sm:p-9" style={styles.surface}>
+          <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-2xl" style={styles.dangerSoft}>
+            <LockIcon />
+          </div>
+          <p className="text-xs font-bold uppercase tracking-[.18em]" style={styles.mutedText}>QuickPrint account notice</p>
+          <h1 className="mt-2 text-2xl font-extrabold">Your shop dashboard has been locked</h1>
+          <p className="mt-3 text-sm leading-6" style={styles.secondaryText}>Your shop is not able to open the dashboard right now. The reason provided by the administrator is:</p>
+          <div className="mt-4 rounded-2xl border p-4 text-sm font-semibold leading-6" style={styles.dangerSoft}>{adminLockReason || "Your shop dashboard has been locked by an administrator."}</div>
+          <div className="mt-6 flex flex-wrap gap-2">
+            <button type="button" onClick={() => void loadDashboard(true)} aria-busy={loading || undefined} disabled={loading} className="rounded-xl border px-4 py-2.5 text-sm font-bold disabled:opacity-50" style={styles.border}>Check access again</button>
+            <button type="button" onClick={handleLogout} className="rounded-xl border px-4 py-2.5 text-sm font-bold" style={styles.border}>Sign out</button>
+          </div>
+        </section>
+      </main>
+    );
+  }
 
   if (dashboardLocked) {
     return (
@@ -651,7 +828,7 @@ export default function ShopDashboard() {
           <h1 className="text-xl font-extrabold">Dashboard unavailable</h1>
           <p className="mt-2 text-sm" style={styles.secondaryText}>{dashboardError}</p>
           <div className="mt-5 flex gap-3">
-            <button type="button" onClick={() => void loadDashboard()} className="qp-btn-primary rounded-xl px-4 py-2.5 text-sm font-bold">Try again</button>
+            <button type="button" onClick={() => void loadDashboard(true)} className="qp-btn-primary rounded-xl px-4 py-2.5 text-sm font-bold">Try again</button>
             <button type="button" onClick={handleLogout} className="rounded-xl border px-4 py-2.5 text-sm font-bold" style={styles.border}>Sign in again</button>
           </div>
         </section>
@@ -662,14 +839,14 @@ export default function ShopDashboard() {
   if (!shopInfo) return null;
 
   const filterCount = (filterId) => filterId === "ALL"
-    ? dateOrders.length
-    : dateOrders.filter((order) => normalizeOrderStatus(order) === filterId).length;
+    ? dateOrders.filter((order) => matchesStatusFilter(order, "ALL")).length
+    : dateOrders.filter((order) => matchesStatusFilter(order, filterId)).length;
 
   return (
     <div className={`qp-page min-h-screen flex flex-col transition-colors ${shopInfo?.isActive ? "" : "qp-shop-offline"}`} style={styles.page}>
-      <ShopHeader
+      <CustomHeader
         title={shopName}
-        subtitle={shopInfo?.ownerName.toUpperCase() || "Shop owner"}
+        subtitle={formatDisplayName(shopInfo?.ownerName) || "Shop owner"}
         shopSlug={shopInfo?.shopSlug}
         shopDetailsHref={`/shop/onboarding/details`}
         compactMobile
@@ -731,13 +908,19 @@ export default function ShopDashboard() {
         >
           Settings
         </button>
-      </ShopHeader>
+      </CustomHeader>
 
       <main className="mx-auto w-full max-w-6xl flex-1 space-y-6 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
         {dashboardError && (
           <div role="alert" className="flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-sm" style={styles.dangerSoft}>
             <span>{dashboardError}</span>
-            <button type="button" onClick={() => void loadDashboard()} className="shrink-0 font-bold underline">Retry</button>
+            <button type="button" onClick={() => void loadDashboard(true)} className="shrink-0 font-bold underline">Retry</button>
+          </div>
+        )}
+        {(shopInfo.latitude == null || shopInfo.longitude == null) && (
+          <div role="status" className="flex flex-col gap-3 rounded-2xl border px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between" style={styles.dangerSoft}>
+            <span><strong>Your shop is not appearing to nearby customers.</strong> Save your shop location coordinates to show it in nearby search.</span>
+            <button type="button" onClick={() => navigate("/shop/onboarding/details")} className="shrink-0 rounded-xl border px-3 py-2 text-xs font-extrabold" style={styles.dangerSoft}>Add shop location</button>
           </div>
         )}
         {shopNotice && (
@@ -749,7 +932,7 @@ export default function ShopDashboard() {
 
         {!shopInfo.isSubscribed && (
           <div role="status" className="flex flex-col gap-3 rounded-2xl border px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between" style={styles.dangerSoft}>
-            <span><strong>Free orders today: {Math.min(shopInfo.freeOrdersUsed || 0, shopInfo.freeOrderLimit || 5)} of {shopInfo.freeOrderLimit || 5}.</strong> Subscribe to receive unlimited online print orders.</span>
+            <span><strong>Free orders today: {Math.min(shopInfo.freeOrdersUsed || 0, shopInfo.freeOrderLimit || 5)} of {shopInfo.freeOrderLimit || 5}.</strong> Subscribe to accept more print orders without the daily limit.</span>
             <button type="button" onClick={() => navigate(`/shop/${shopInfo.shopSlug}/subscription`)} className="shrink-0 rounded-lg border px-3 py-2 text-xs font-extrabold" style={styles.dangerSoft}>View plans</button>
           </div>
         )}
@@ -896,7 +1079,7 @@ export default function ShopDashboard() {
               <h2 className="text-xl font-extrabold">Recent orders</h2>
               <p className="mt-1 text-sm" style={styles.mutedText}>Recent orders load first. Load older orders to search farther back.</p>
             </div>
-            <button type="button" onClick={() => void loadDashboard()} disabled={loading} className="self-start rounded-xl border px-3 py-2 text-sm font-bold disabled:opacity-50 sm:self-auto" style={styles.border}>
+            <button type="button" onClick={() => void loadDashboard(true)} disabled={loading} aria-busy={loading || undefined} className="self-start rounded-xl border px-3 py-2 text-sm font-bold disabled:opacity-50 sm:self-auto" style={styles.border}>
               {loading ? "Refreshing…" : "Refresh orders"}
             </button>
           </div>
@@ -928,45 +1111,13 @@ export default function ShopDashboard() {
           ) : (
             <div className="qp-orders-list space-y-4">
               {visibleOrders.map((order) => (
-                <OrderCard key={order.id} order={order} disabled={saving} onUpdateStatus={updateOrderStatus} onMarkCashPaid={markCashOrderPaid} onPrint={printCashOrder} onPrintFiles={printOrderFiles} />
+                <OrderCard key={order.id} order={order} pendingActionKey={pendingOrderActions[order.id] || ""} onUpdateStatus={updateOrderStatus} onArchive={archiveCancelledOrder} onMarkCashPaid={markCashOrderPaid} onPrintReceipt={printOrderReceipt} onPrintFiles={printOrderFiles} />
               ))}
             </div>
           )}
-          {hasMoreOrders && <button type="button" onClick={() => void loadOlderOrders()} disabled={loadingOlderOrders} className="w-full rounded-xl border px-4 py-3 text-sm font-bold disabled:opacity-50" style={styles.border}>{loadingOlderOrders ? "Loading previous orders…" : "Load previous orders"}</button>}
+          {hasMoreOrders && <button type="button" onClick={() => void loadOlderOrders()} disabled={loadingOlderOrders} aria-busy={loadingOlderOrders || undefined} className="w-full rounded-xl border px-4 py-3 text-sm font-bold disabled:opacity-50" style={styles.border}>{loadingOlderOrders ? "Loading previous orders…" : "Load previous orders"}</button>}
         </section>
       </main>
-
-      {/* {drawerOpen && (
-        <div className="fixed inset-0 z-40 flex">
-          <button type="button" aria-label="Close settings" className="fixed inset-0" style={styles.overlay} onClick={() => setDrawerOpen(false)} />
-          <aside className="relative z-50 flex h-full w-80 max-w-[85vw] flex-col justify-between overflow-y-auto border-r p-5" style={{ ...styles.surface, boxShadow: "var(--shadow-card)" }}>
-            <div className="space-y-6">
-              <div className="flex items-center justify-between border-b pb-4" style={styles.border}>
-                <div className="flex min-w-0 items-center gap-3">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl font-extrabold" style={styles.primary}>{shopInitial}</div>
-                  <h2 className="truncate font-extrabold">{shopName}</h2>
-                </div>
-                <button type="button" onClick={() => setDrawerOpen(false)} aria-label="Close" className="rounded-lg border px-2 py-1" style={styles.border}>×</button>
-              </div>
-              <nav className="space-y-2" aria-label="Shop settings">
-                <p className="px-2 text-xs font-bold uppercase tracking-wider" style={styles.mutedText}>Shop setup</p>
-                <DrawerLink icon={<PricingIcon />} label="Pricing & options" onClick={() => { setDrawerOpen(false); navigate("/shop/onboarding/description"); }} />
-                <DrawerLink icon={<BankAccountIcon />} label="Payment account" onClick={() => { setDrawerOpen(false); navigate("/shop/onboarding/account"); }} />
-                <DrawerLink icon={<EditShopIcon />} label="Shop details" onClick={() => { setDrawerOpen(false); navigate("/shop/onboarding/details"); }} />
-                <DrawerLink icon={<QrCodeIcon />} label="QR code & customer link" onClick={() => { setDrawerOpen(false); setShareNotice(""); setShareDialogOpen(true); }} />
-              </nav>
-              <section className="space-y-3 border-t pt-4" style={styles.border}>
-                <p className="px-2 text-xs font-bold uppercase tracking-wider" style={styles.mutedText}>Appearance</p>
-                <div className="flex items-center justify-between rounded-xl border px-3 py-2" style={styles.border}>
-                  <span className="text-sm font-semibold">{darkMode ? "Dark mode" : "Light mode"}</span>
-                  <button type="button" onClick={toggleTheme} className="qp-btn-primary inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-bold">{darkMode ? <SunIcon /> : <MoonIcon />}{darkMode ? "Light mode" : "Dark mode"}</button>
-                </div>
-              </section>
-            </div>
-            <button type="button" onClick={handleLogout} className="mt-8 w-full rounded-xl border px-4 py-3 text-sm font-bold" style={styles.dangerSoft}>Sign out of shop</button>
-          </aside>
-        </div>
-      )} */}
 
       {drawerOpen && (
         <div className="fixed inset-0 z-40 flex">
@@ -1023,6 +1174,18 @@ export default function ShopDashboard() {
 
               {/* Navigation Links */}
               <nav className="space-y-1.5" aria-label="Shop settings">
+                <p className="px-2 pb-1 text-xs font-bold uppercase tracking-wider" style={styles.mutedText}>
+                  Activity
+                </p>
+                <DrawerLink
+                  icon={<NotificationIcon />}
+                  label="Notifications"
+                  badge={unreadNotificationCount}
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    navigate(`/shop/${shopInfo.shopSlug}/notifications`);
+                  }}
+                />
                 <p className="px-2 pb-1 text-xs font-bold uppercase tracking-wider" style={styles.mutedText}>
                   Shop setup
                 </p>
@@ -1177,13 +1340,16 @@ function SettingToggle({ title, description, checked, disabled, onClick, accent 
   );
 }
 
-function OrderCard({ order, disabled, onUpdateStatus, onMarkCashPaid, onPrint, onPrintFiles }) {
+function OrderCard({ order, pendingActionKey, onUpdateStatus, onArchive, onMarkCashPaid, onPrintReceipt, onPrintFiles }) {
   const [previewFile, setPreviewFile] = useState(null);
 
   const paymentStatus = String(order.paymentStatus || "UNKNOWN").toUpperCase();
   const paymentMethod = String(order.paymentMethod || "").toUpperCase();
   const paid = paymentStatus === "PAID";
   const status = normalizeOrderStatus(order);
+  const statusMeta = getOrderStatusMeta(status, "shop");
+  const statusBadgeStyle = getOrderStatusStyle(status);
+  const isCancelled = isCancelledOrder(status);
   const files = Array.isArray(order.files) ? order.files : [];
   const totalPages = files.reduce(
     (sum, file) =>
@@ -1191,16 +1357,26 @@ function OrderCard({ order, disabled, onUpdateStatus, onMarkCashPaid, onPrint, o
     0
   );
   const badgeStyle = paid ? styles.accentSoft : styles.secondarySoft;
-  const canRemove = status !== "PRINTED" && status !== "CANCELLED";
-
-  const handleRemoveOrder = () => {
-    if (window.confirm("Remove this unprinted order from the active queue?")) {
-      onUpdateStatus(order, "CANCELLED");
-    }
+  const actionByStatus = {
+    ORDER_PLACED: [["PRINTING", "Start printing"], ["REJECTED_BY_SHOP", "Decline"]],
+    PENDING_PAYMENT: [["REJECTED_BY_SHOP", "Decline"]],
+    ACCEPTED: [["PRINTING", "Start printing"], ["REJECTED_BY_SHOP", "Decline"]],
+    PRINTING: [["FINISHING", "Binding & finishing"], ["READY_FOR_PICKUP", "Mark printed"], ["FAILED", "Print failed"]],
+    FINISHING: [["READY_FOR_PICKUP", "Mark printed"], ["FAILED", "Print failed"]],
+    READY_FOR_PICKUP: [["COMPLETED", "Picked up"]],
+    OUT_FOR_DELIVERY: [["COMPLETED", "Picked up"]],
+    ON_HOLD: [["PRINTING", "Resume printing"], ["REJECTED_BY_SHOP", "Decline"]],
   };
+  const actions = (actionByStatus[status] || []).filter(([nextStatus]) =>
+    paymentMethod === "CASH" || paid || !["PRINTING", "FINISHING", "READY_FOR_PICKUP", "OUT_FOR_DELIVERY", "COMPLETED"].includes(nextStatus)
+  );
+  const orderBusy = Boolean(pendingActionKey);
+  const cashUnpaid = paymentMethod === "CASH" && !paid;
+  const canPrintFiles = files.length > 0 && (paymentMethod === "CASH" || paid);
+  const statusActionBusy = (nextStatus) => pendingActionKey === `status:${nextStatus}`;
 
   return (
-    <article className="space-y-3 rounded-xl border p-3.5 sm:p-4" style={styles.surface}>
+    <article className={`space-y-3 rounded-xl border p-3.5 transition-opacity sm:p-4 ${isCancelled ? "opacity-65 grayscale-[.5]" : ""}`} style={{ ...styles.surface, ...(isCancelled ? { filter: "blur(.25px) grayscale(.5)" } : {}) }}>
       <header
         className="flex flex-col justify-between gap-2 border-b pb-3 sm:flex-row sm:items-center"
         style={styles.border}
@@ -1208,7 +1384,7 @@ function OrderCard({ order, disabled, onUpdateStatus, onMarkCashPaid, onPrint, o
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <h3 className="truncate text-sm font-extrabold sm:text-base">
-              {order.customerName || "Customer"}
+              {formatDisplayName(order.customerName) || "Customer"}
             </h3>
             <span
               className="rounded-md border px-2 py-0.5 text-[11px] font-bold"
@@ -1224,9 +1400,12 @@ function OrderCard({ order, disabled, onUpdateStatus, onMarkCashPaid, onPrint, o
                 Pickup {order.pickupCode}
               </span>
             )}
+            <span title={statusMeta.description} className="rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold" style={statusBadgeStyle}>
+              {statusMeta.label}
+            </span>
           </div>
           <p className="text-xs" style={styles.mutedText}>
-            Placed {formatDateTime(order.createdAt)} · {status.replaceAll("_", " ")}
+            Placed {formatDateTime(order.createdAt)}
             {order.customerEmail && (
               <>
                 {" · "}
@@ -1234,6 +1413,7 @@ function OrderCard({ order, disabled, onUpdateStatus, onMarkCashPaid, onPrint, o
               </>
             )}
           </p>
+          <p className="text-[11px] leading-4" style={styles.secondaryText}>{statusMeta.description}</p>
         </div>
 
         <div className="flex shrink-0 items-center justify-between gap-2 sm:justify-end">
@@ -1287,6 +1467,7 @@ function OrderCard({ order, disabled, onUpdateStatus, onMarkCashPaid, onPrint, o
               options.paper,
               options.sides,
               options.binding,
+              options.pageSelection,
             ]
               .filter(Boolean)
               .join(" · ");
@@ -1347,90 +1528,43 @@ function OrderCard({ order, disabled, onUpdateStatus, onMarkCashPaid, onPrint, o
         </ul>
       )}
 
-      {paid && status !== "COMPLETED" && status !== "CANCELLED" && (
-        <footer
-          className="flex flex-wrap items-center justify-end gap-2 border-t pt-2.5"
-          style={styles.border}
-        >
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => onPrintFiles(order)}
-            className="rounded-lg border px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"
-            style={styles.border}
-          >
-            Print files
+      {isCancelled ? (
+        <footer className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5" style={styles.border}>
+          <span className="text-xs font-semibold" style={styles.mutedText}>This order is closed and kept in the cancelled list.</span>
+          <button type="button" disabled={orderBusy} aria-busy={pendingActionKey === "archive" || undefined} onClick={() => onArchive(order)} className="rounded-lg border px-3 py-1.5 text-xs font-bold disabled:opacity-50" style={styles.dangerSoft}>
+            {pendingActionKey === "archive" ? "Removing…" : "Remove from cancelled"}
           </button>
-          {paymentMethod === "CASH" && (
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() => onPrint(order)}
-              className="rounded-lg border px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"
-              style={styles.border}
-            >
-              Print order slip
-            </button>
-          )}
-          {canRemove && (
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={handleRemoveOrder}
-              className="rounded-lg border px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"
-              style={styles.dangerSoft}
-            >
-              Remove order
-            </button>
-          )}
-          {status !== "PRINTED" && (
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() => onUpdateStatus(order, "PRINTED")}
-              className="qp-btn-primary rounded-lg px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              Mark printed
-            </button>
-          )}
-          {status === "PRINTED" && (
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() => onUpdateStatus(order, "COMPLETED")}
-              className="rounded-lg border px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"
-              style={styles.secondarySoft}
-            >
-              Mark picked up
-            </button>
-          )}
         </footer>
-      )}
-
-      {!paid && paymentMethod === "CASH" && status !== "CANCELLED" && (
-        <footer
-          className="flex flex-wrap items-center justify-end gap-2 border-t pt-2.5"
-          style={styles.border}
-        >
-          {canRemove && (
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={handleRemoveOrder}
-              className="rounded-lg border px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"
-              style={styles.dangerSoft}
-            >
-              Remove order
+      ) : status !== "COMPLETED" && (
+        <footer className="flex flex-wrap items-center justify-end gap-2 border-t pt-2.5" style={styles.border}>
+          {cashUnpaid && (
+            <button type="button" disabled={orderBusy} aria-busy={pendingActionKey === "collect-cash" || undefined} onClick={() => onMarkCashPaid(order)} className="qp-btn-secondary rounded-lg px-3 py-1.5 text-xs font-bold disabled:opacity-50">
+              {pendingActionKey === "collect-cash" ? "Saving…" : "Collect cash"}
             </button>
           )}
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => onMarkCashPaid(order)}
-            className="qp-btn-secondary rounded-lg px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            Confirm cash & print slip
-          </button>
+          {canPrintFiles && (
+            <button type="button" disabled={orderBusy} onClick={() => onPrintFiles(order)} className="rounded-lg border px-3 py-1.5 text-xs font-bold disabled:opacity-50" style={styles.border}>
+              Print order
+            </button>
+          )}
+          {(paymentMethod === "CASH" || paid) && (
+            <button type="button" disabled={orderBusy} onClick={() => onPrintReceipt(order)} className="rounded-lg border px-3 py-1.5 text-xs font-bold disabled:opacity-50" style={styles.border}>
+              Print order receipt
+            </button>
+          )}
+          {actions.map(([nextStatus, label]) => (
+            <button
+              key={nextStatus}
+              type="button"
+              disabled={orderBusy}
+              aria-busy={statusActionBusy(nextStatus) || undefined}
+              onClick={() => onUpdateStatus(order, nextStatus)}
+              className="rounded-lg border px-3 py-1.5 text-xs font-bold disabled:opacity-50"
+              style={["REJECTED_BY_SHOP", "FAILED"].includes(nextStatus) ? styles.dangerSoft : ["PRINTING", "READY_FOR_PICKUP", "COMPLETED"].includes(nextStatus) ? styles.primary : styles.border}
+            >
+              {statusActionBusy(nextStatus) ? "Saving…" : label}
+            </button>
+          ))}
         </footer>
       )}
 
@@ -1506,13 +1640,18 @@ function OrderCard({ order, disabled, onUpdateStatus, onMarkCashPaid, onPrint, o
   );
 }
 
-function DrawerLink({ icon, label, onClick }) {
+function DrawerLink({ icon, label, onClick, badge = 0 }) {
   return (
     <button type="button" onClick={onClick} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold transition-colors hover:bg-[var(--bg-surface-hover)]">
       <span className="shrink-0" style={styles.accentText}>{icon}</span>
-      <span>{label}</span>
+      <span className="flex-1">{label}</span>
+      {badge > 0 && <span className="rounded-full px-2 py-0.5 text-[10px] font-extrabold" style={styles.accentSoft}>{badge > 99 ? "99+" : badge}</span>}
     </button>
   );
+}
+
+function NotificationIcon() {
+  return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-4 w-4"><path strokeLinecap="round" strokeLinejoin="round" d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>;
 }
 
 

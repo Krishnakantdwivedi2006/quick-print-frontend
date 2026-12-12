@@ -1,15 +1,61 @@
-import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { toast } from "react-toastify";
 import { GoogleIcon, FacebookIcon } from "../styles/icons";
-import ShopAPIService from "../api/shopAPISevice"
+import ShopAPIService from "../api/shopAPISevice";
 import { useShopAuth } from "../context/authContext.jsx";
+import CustomHeader from "../styles/CustomHeader.jsx";
 
 const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
 const facebookAppId = import.meta.env.VITE_FACEBOOK_APP_ID || "";
 const facebookGraphVersion = import.meta.env.VITE_FACEBOOK_GRAPH_VERSION || "v27.0";
 const COOLDOWN_SECONDS = 30;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const themeStyles = { secondarySoft: { backgroundColor: "var(--bg-secondary-soft)", borderColor: "var(--border-secondary)", color: "var(--text-secondary-accent)" }, }
+const SDK_CACHE_COOKIE = "qp_sdk_ready_v1";
+
+const styles = {
+  page: {
+    backgroundColor: "var(--bg-page, #f6f8f7)",
+    color: "var(--text-primary, #0f172a)",
+  },
+  card: {
+    backgroundColor: "var(--bg-surface, #ffffff)",
+    borderColor: "var(--border-subtle, #dde5e0)",
+  },
+  mutedBtn: {
+    backgroundColor: "var(--bg-surface-muted, #eef3f0)",
+    borderColor: "var(--border-subtle, #dde5e0)",
+    color: "var(--text-primary, #0f172a)",
+  },
+  secondarySoft: {
+    backgroundColor: "var(--bg-secondary-soft, #fff3e6)",
+    borderColor: "var(--border-secondary, #f28c28)",
+    color: "var(--text-secondary-accent, #c96a0e)",
+  },
+  accentSoft: {
+    backgroundColor: "var(--bg-accent-soft, #e6f3ee)",
+    borderColor: "var(--border-accent, #0f5c45)",
+    color: "var(--text-accent, #0f5c45)",
+  },
+  dangerSoft: {
+    backgroundColor: "var(--bg-danger-soft, #fff1f2)",
+    borderColor: "var(--text-danger, #e11d48)",
+    color: "var(--text-danger, #e11d48)",
+  },
+  portalBadge: (
+    <span
+      className="hidden rounded-full border px-3 py-1 text-xs font-bold sm:inline-block"
+      style={{
+        backgroundColor: "var(--bg-accent-soft, #e6f3ee)",
+        borderColor: "var(--border-accent, #0f5c45)",
+        color: "var(--text-accent, #0f5c45)",
+      }}
+    >
+      Shop Owner Portal
+    </span>
+  ),
+};
+
 const FEATURE_SLIDES = [
   {
     badge: "What We Provide",
@@ -49,17 +95,322 @@ const FEATURE_SLIDES = [
   },
 ];
 
-export default function ShopLoginPage({
-  onLoginSuccess,
-  onFacebookAuth,
-}) {
+// Module-level flags so scripts & SDK initialization happen once per app session
+let googleScriptPromise = null;
+let googleInitialized = false;
+let facebookScriptPromise = null;
+let facebookInitialized = false;
+
+function readSdkCookie() {
+  try {
+    const match = document.cookie
+      .split("; ")
+      .find((row) => row.startsWith(`${SDK_CACHE_COOKIE}=`));
+    if (!match) return {};
+    return JSON.parse(decodeURIComponent(match.split("=")[1] || "{}"));
+  } catch {
+    return {};
+  }
+}
+
+function writeSdkCookie(patch) {
+  try {
+    const next = { ...readSdkCookie(), ...patch };
+    const secure = window.location.protocol === "https:" ? "; Secure" : "";
+    document.cookie = `${SDK_CACHE_COOKIE}=${encodeURIComponent(JSON.stringify(next))}; path=/; max-age=86400; SameSite=Lax${secure}`;
+  } catch {
+    /* Cookies optional */
+  }
+}
+
+function loadScriptOnce(id, src, promiseRefSetter, promiseRefGetter) {
+  const existingPromise = promiseRefGetter();
+  if (existingPromise) return existingPromise;
+
+  const promise = new Promise((resolve, reject) => {
+    const existingEl = document.getElementById(id);
+    if (existingEl?.dataset.loaded === "true") {
+      resolve();
+      return;
+    }
+
+    const script = existingEl || document.createElement("script");
+    script.id = id;
+    script.src = src;
+    script.async = true;
+    script.defer = true;
+
+    const onLoad = () => {
+      script.dataset.loaded = "true";
+      resolve();
+    };
+    const onError = () => reject(new Error(`Failed to load script: ${src}`));
+
+    script.addEventListener("load", onLoad, { once: true });
+    script.addEventListener("error", onError, { once: true });
+
+    if (!existingEl) {
+      document.body.appendChild(script);
+    }
+  }).catch((err) => {
+    promiseRefSetter(null);
+    throw err;
+  });
+
+  promiseRefSetter(promise);
+  return promise;
+}
+
+const FeatureSlider = memo(function FeatureSlider() {
+  const [activeSlide, setActiveSlide] = useState(0);
+  const [isPaused, setIsPaused] = useState(false);
+
+  useEffect(() => {
+    if (isPaused) return undefined;
+    const interval = setInterval(() => {
+      setActiveSlide((prev) => (prev + 1) % FEATURE_SLIDES.length);
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [isPaused]);
+
+  const currentSlide = FEATURE_SLIDES[activeSlide] || FEATURE_SLIDES[0];
+
+  return (
+    <aside
+      onMouseEnter={() => setIsPaused(true)}
+      onMouseLeave={() => setIsPaused(false)}
+      aria-label="Platform overview and workflow"
+      className="qp-login-slider relative flex-col justify-between overflow-hidden p-8 xl:p-10"
+      style={{
+        backgroundColor: "var(--bg-accent, #0f5c45)",
+        color: "#ffffff",
+      }}
+    >
+      <div className="relative z-10 flex items-center justify-between">
+        <span
+          className="inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-bold uppercase tracking-wider"
+          style={{
+            backgroundColor: "rgba(255, 255, 255, 0.16)",
+            color: "#ffffff",
+          }}
+        >
+          <span
+            className="h-2 w-2 rounded-full"
+            style={{ backgroundColor: "var(--bg-secondary, #f28c28)" }}
+          />
+          {currentSlide.badge}
+        </span>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            aria-label="Previous slide"
+            onClick={() =>
+              setActiveSlide((prev) => (prev - 1 + FEATURE_SLIDES.length) % FEATURE_SLIDES.length)
+            }
+            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-base font-bold text-white transition-colors hover:bg-white/20"
+            style={{ backgroundColor: "rgba(255, 255, 255, 0.12)" }}
+          >
+            ‹
+          </button>
+          <button
+            type="button"
+            aria-label="Next slide"
+            onClick={() => setActiveSlide((prev) => (prev + 1) % FEATURE_SLIDES.length)}
+            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-base font-bold text-white transition-colors hover:bg-white/20"
+            style={{ backgroundColor: "rgba(255, 255, 255, 0.12)" }}
+          >
+            ›
+          </button>
+        </div>
+      </div>
+
+      <div className="relative z-10 my-6">
+        <div
+          className="rounded-2xl border p-5 shadow-lg"
+          style={{
+            backgroundColor: "var(--bg-surface, #ffffff)",
+            borderColor: "var(--border-subtle, #dde5e0)",
+            color: "var(--text-primary, #0f172a)",
+          }}
+        >
+          <div
+            className="mb-4 flex items-center justify-between border-b pb-3"
+            style={{ borderColor: "var(--border-subtle, #dde5e0)" }}
+          >
+            <div className="flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full bg-rose-400" />
+              <span className="h-2.5 w-2.5 rounded-full bg-amber-400" />
+              <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
+            </div>
+            <span
+              className="rounded-md px-2 py-0.5 text-[11px] font-extrabold"
+              style={styles.secondarySoft}
+            >
+              {currentSlide.stepLabel}
+            </span>
+          </div>
+
+          {activeSlide === 0 && (
+            <div className="space-y-3">
+              <div
+                className="flex items-center justify-between rounded-xl border p-3"
+                style={styles.mutedBtn}
+              >
+                <div>
+                  <p className="text-xs font-extrabold">Final_Thesis_Report.pdf</p>
+                  <p className="text-[11px]" style={{ color: "var(--text-muted, #64748b)" }}>
+                    42 pages · B&amp;W Double-Sided · Spiral Bind
+                  </p>
+                </div>
+                <span className="rounded-lg px-2.5 py-1 text-xs font-extrabold" style={styles.accentSoft}>
+                  ₹94
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center">
+                {[
+                  { label: "B&W / pg", val: "₹2" },
+                  { label: "Color / pg", val: "₹10" },
+                  { label: "Binding", val: "₹20" },
+                ].map((item) => (
+                  <div key={item.label} className="rounded-xl border p-2.5" style={styles.mutedBtn}>
+                    <p
+                      className="text-[11px] font-semibold"
+                      style={{ color: "var(--text-muted, #64748b)" }}
+                    >
+                      {item.label}
+                    </p>
+                    <p
+                      className="mt-0.5 text-sm font-extrabold"
+                      style={{ color: "var(--text-accent, #0f5c45)" }}
+                    >
+                      {item.val}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeSlide === 1 && (
+            <div className="space-y-2.5">
+              {[
+                { code: "#QP-408", customer: "Aarav S. · 18 pages Color", status: "Ready", accent: true },
+                { code: "#QP-409", customer: "Priya M. · 65 pages B&W", status: "Printing", accent: false },
+                { code: "#QP-410", customer: "Rohan K. · 4 pages ID Card", status: "Queued", accent: false },
+              ].map((order) => (
+                <div
+                  key={order.code}
+                  className="flex items-center justify-between rounded-xl border px-3 py-2.5"
+                  style={styles.mutedBtn}
+                >
+                  <div>
+                    <p className="text-xs font-extrabold">{order.code}</p>
+                    <p className="text-[11px]" style={{ color: "var(--text-secondary, #475569)" }}>
+                      {order.customer}
+                    </p>
+                  </div>
+                  <span
+                    className="rounded-full px-2.5 py-0.5 text-[11px] font-bold"
+                    style={order.accent ? styles.accentSoft : styles.secondarySoft}
+                  >
+                    {order.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {activeSlide === 2 && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="rounded-xl border p-3" style={styles.mutedBtn}>
+                  <p
+                    className="text-[11px] font-semibold"
+                    style={{ color: "var(--text-muted, #64748b)" }}
+                  >
+                    Today&apos;s Orders
+                  </p>
+                  <p className="mt-1 text-xl font-extrabold">48 Jobs</p>
+                </div>
+                <div className="rounded-xl border p-3" style={styles.mutedBtn}>
+                  <p
+                    className="text-[11px] font-semibold"
+                    style={{ color: "var(--text-muted, #64748b)" }}
+                  >
+                    Counter Status
+                  </p>
+                  <p
+                    className="mt-1 text-sm font-extrabold"
+                    style={{ color: "var(--text-accent, #0f5c45)" }}
+                  >
+                    ● Accepting Prints
+                  </p>
+                </div>
+              </div>
+              <ul className="space-y-1.5 pt-1">
+                {currentSlide.highlights.map((point) => (
+                  <li
+                    key={point}
+                    className="flex items-center gap-2 text-xs font-semibold"
+                    style={{ color: "var(--text-secondary, #475569)" }}
+                  >
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: "var(--bg-secondary, #f28c28)" }}
+                    />
+                    {point}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="relative z-10 space-y-4">
+        <div>
+          <h2 className="text-xl font-extrabold tracking-tight text-white">
+            {currentSlide.title}
+          </h2>
+          <p className="mt-1.5 text-xs leading-relaxed text-white/90">
+            {currentSlide.description}
+          </p>
+        </div>
+
+        <div className="flex items-center justify-center gap-2" role="tablist" aria-label="Feature slides">
+          {FEATURE_SLIDES.map((slide, index) => (
+            <button
+              key={slide.title}
+              type="button"
+              role="tab"
+              aria-selected={activeSlide === index}
+              aria-label={`Slide ${index + 1}: ${slide.title}`}
+              onClick={() => setActiveSlide(index)}
+              className="h-2 cursor-pointer rounded-full transition-all"
+              style={{
+                width: activeSlide === index ? "24px" : "8px",
+                backgroundColor:
+                  activeSlide === index ? "var(--bg-secondary, #f28c28)" : "rgba(255, 255, 255, 0.45)",
+              }}
+            />
+          ))}
+        </div>
+      </div>
+    </aside>
+  );
+});
+
+export default function ShopLoginPage({ onLoginSuccess, onFacebookAuth }) {
   const navigate = useNavigate();
   const { setToken, clearToken } = useShopAuth();
+
   const otpRefs = useRef([]);
   const googleHiddenBtnRef = useRef(null);
+  const googleHandlerRef = useRef(null);
+
   const [authIntent, setAuthIntent] = useState("login");
-  const [activeSlide, setActiveSlide] = useState(0);
-  const [isSliderPaused, setIsSliderPaused] = useState(false);
   const [email, setEmail] = useState("");
   const [isHuman, setIsHuman] = useState(false);
   const [verificationOpen, setVerificationOpen] = useState(false);
@@ -80,225 +431,218 @@ export default function ShopLoginPage({
   const [fieldError, setFieldError] = useState("");
   const [statusBanner, setStatusBanner] = useState({ type: "", text: "" });
 
-  const currentSlide = FEATURE_SLIDES[activeSlide] || FEATURE_SLIDES[0];
+  // Restore cached shop profile hint if available (never bypasses real token check)
+  const cachedShopHint = useMemo(() => {
+    try {
+      const raw = localStorage.getItem("qp_active_shop");
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed?.email ? parsed : null;
+    } catch {
+      return null;
+    }
+  }, []);
 
   useEffect(() => {
-    if (isSliderPaused) return;
-    const interval = setInterval(() => {
-      setActiveSlide((prev) => (prev + 1) % FEATURE_SLIDES.length);
-    }, 5000);
-    return () => clearInterval(interval);
-  }, [isSliderPaused]);
-
-  useEffect(() => {
-    if (cooldownLeft <= 0) return;
+    if (cooldownLeft <= 0) return undefined;
     const timer = setInterval(() => {
       setCooldownLeft((previous) => (previous <= 1 ? 0 : previous - 1));
     }, 1000);
     return () => clearInterval(timer);
   }, [cooldownLeft]);
 
-  const completeLoginSession = (payloadData, fallbackEmail) => {
-    const sessionToken = payloadData?.token || payloadData?.sessionToken;
-    if (!sessionToken) {
+  const completeLoginSession = useCallback(
+    (payloadData, fallbackEmail) => {
+      const sessionToken = payloadData?.accessToken || payloadData?.token || payloadData?.sessionToken;
+      if (!sessionToken) {
+        setStatusBanner({
+          type: "error",
+          text: "The server did not return a valid session. Please sign in again.",
+        });
+        return;
+      }
+
+      const shopNameValue =
+        payloadData?.shop?.shopName ||
+        payloadData?.shop?.name ||
+        payloadData?.shop_name ||
+        shopName ||
+        "";
+
+      const activeShop = {
+        id: payloadData?.shop?.id || null,
+        email: payloadData?.shop?.owner_email || payloadData?.profile?.email || fallbackEmail,
+        shop_name: shopNameValue,
+        owner_name: payloadData?.shop?.owner_name || payloadData?.profile?.name || "",
+        initials: payloadData?.profile?.initials || "",
+        logged_in_at: new Date().toISOString(),
+      };
+
+      if (!setToken(sessionToken, payloadData?.refreshToken || null)) {
+        setStatusBanner({
+          type: "error",
+          text: "The sign-in token is invalid or expired. Please sign in again.",
+        });
+        return;
+      }
+      sessionStorage.removeItem("qp_dashboard_unlock");
+      sessionStorage.removeItem("qp_dashboard_live");
+
+      try {
+        localStorage.setItem("qp_active_shop", JSON.stringify(activeShop));
+        sessionStorage.setItem("qp_shop_auth", "true");
+        writeSdkCookie({ lastAuthProvider: payloadData?.provider || "session" });
+      } catch {
+        /* Storage optional */
+      }
+      toast.success("Signed in successfully.");
+
+      if (typeof onLoginSuccess === "function") {
+        onLoginSuccess(activeShop);
+      } else {
+        const shopSlugValue =
+          payloadData?.shop?.shop_slug ||
+          payloadData?.shop?.shopSlug ||
+          payloadData?.shop_slug ||
+          shopNameValue
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-|-$/g, "") ||
+          "quickprint";
+        navigate(`/shop/${shopSlugValue}/dashboard`);
+      }
+    },
+    [navigate, onLoginSuccess, setToken, shopName]
+  );
+
+  const enterNewShopSetup = useCallback(
+    (profile) => {
+      if (!profile.setupToken) {
+        setStatusBanner({
+          type: "error",
+          text: "Account verification did not return a setup token. Please verify again.",
+        });
+        return;
+      }
+
+      if (!setToken(profile.setupToken)) {
+        setStatusBanner({
+          type: "error",
+          text: "The account verification token is invalid or expired. Please verify again.",
+        });
+        return;
+      }
+
+      setPendingSetup({
+        provider: profile.provider,
+        avatarUrl: profile.avatarUrl || null,
+        ownerEmail: profile.ownerEmail || "",
+      });
+      setOwnerName(profile.ownerName || "");
       setStatusBanner({
-        type: "error",
-        text: "The server did not return a valid session. Please sign in again.",
+        type: "info",
+        text: profile.ownerEmail
+          ? `Verified ${profile.ownerEmail}. Complete your shop details below to finish registering.`
+          : "Account verified. Complete your shop details below to finish registering.",
       });
-      return;
-    }
-
-
-    const shopNameValue =
-      payloadData?.shop?.shopName ||
-      payloadData?.shop?.name ||
-      payloadData?.shop_name ||
-      shopName ||
-      "";
-
-    const activeShop = {
-      id: payloadData?.shop?.id || null,
-      email: payloadData?.shop?.owner_email || payloadData?.profile?.email || fallbackEmail,
-      shop_name: shopNameValue,
-      owner_name: payloadData?.shop?.owner_name || payloadData?.profile?.name || "",
-      initials: payloadData?.profile?.initials || "",
-      logged_in_at: new Date().toISOString(),
-    };
-
-    if (!setToken(sessionToken)) {
-      setStatusBanner({
-        type: "error",
-        text: "The sign-in token is invalid or expired. Please sign in again.",
-      });
-      return;
-    }
-    localStorage.setItem("qp_active_shop", JSON.stringify(activeShop));
-    sessionStorage.setItem("qp_shop_auth", "true");
-
-    if (typeof onLoginSuccess === "function") {
-      onLoginSuccess(activeShop);
-    } else {
-      const shopSlugValue =
-        payloadData?.shop?.shop_slug ||
-        payloadData?.shop?.shopSlug ||
-        payloadData?.shop_slug ||
-        shopNameValue
-          .trim()
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, "-")
-          .replace(/^-|-$/g, "") ||
-        "quickprint";
-      navigate(`/shop/${shopSlugValue}/dashboard`);
-    }
-  };
-
-  const enterNewShopSetup = (profile) => {
-    if (!profile.setupToken) {
-      setStatusBanner({
-        type: "error",
-        text: "Account verification did not return a setup token. Please verify again.",
-      });
-      return;
-    }
-
-    if (!setToken(profile.setupToken)) {
-      setStatusBanner({
-        type: "error",
-        text: "The account verification token is invalid or expired. Please verify again.",
-      });
-      return;
-    }
-    setPendingSetup({
-      provider: profile.provider,
-      avatarUrl: profile.avatarUrl || null,
-      ownerEmail: profile.ownerEmail || "",
-    });
-    setOwnerName(profile.ownerName || "");
-    setStatusBanner({
-      type: "info",
-      text: profile.ownerEmail
-        ? `Verified ${profile.ownerEmail}. Complete your shop details below to finish registering.`
-        : "Account verified. Complete your shop details below to finish registering.",
-    });
-  };
-
-  const handleGoogleCredentialResponse = async (googleResponse) => {
-    const idToken = googleResponse?.credential;
-    if (!idToken) {
-      setStatusBanner({
-        type: "error",
-        text: "Google sign-in did not return a credential. Please try again.",
-      });
-      return;
-    }
-
-    setFieldError("");
-    setStatusBanner({ type: "", text: "" });
-    setIsGoogleLoading(true);
-
-    try {
-      await ShopAPIService.signInWithGoogle({
-        idToken,
-        onNewShop: enterNewShopSetup,
-        onAuthenticated: completeLoginSession,
-        setStatusBanner,
-        setFieldError,
-      });
-    } finally {
-      setIsGoogleLoading(false);
-    }
-  };
+    },
+    [setToken]
+  );
 
   useEffect(() => {
-    if (!clientId) return;
-
-    const initGsi = () => {
-      if (!window.google?.accounts?.id) return;
-      window.google.accounts.id.initialize({
-        client_id: clientId,
-        callback: handleGoogleCredentialResponse,
-      });
-      if (googleHiddenBtnRef.current) {
-        googleHiddenBtnRef.current.innerHTML = "";
-        window.google.accounts.id.renderButton(googleHiddenBtnRef.current, {
-          theme: "outline",
-          size: "large",
+    googleHandlerRef.current = async (googleResponse) => {
+      const idToken = googleResponse?.credential;
+      if (!idToken) {
+        setStatusBanner({
+          type: "error",
+          text: "Google sign-in did not return a credential. Please try again.",
         });
+        return;
+      }
+
+      setFieldError("");
+      setStatusBanner({ type: "", text: "" });
+      setIsGoogleLoading(true);
+
+      try {
+        await ShopAPIService.signInWithGoogle({
+          idToken,
+          onNewShop: enterNewShopSetup,
+          onAuthenticated: completeLoginSession,
+          setStatusBanner,
+          setFieldError,
+        });
+      } finally {
+        setIsGoogleLoading(false);
       }
     };
+  }, [completeLoginSession, enterNewShopSetup]);
 
-    if (window.google?.accounts?.id) {
-      initGsi();
-      return;
+  const ensureGoogleReady = useCallback(async () => {
+    if (!clientId) return false;
+    await loadScriptOnce(
+      "google-gsi-script",
+      "https://accounts.google.com/gsi/client",
+      (p) => {
+        googleScriptPromise = p;
+      },
+      () => googleScriptPromise
+    );
+
+    if (!window.google?.accounts?.id) return false;
+
+    if (!googleInitialized) {
+      window.google.accounts.id.initialize({
+        client_id: clientId,
+        callback: (res) => googleHandlerRef.current?.(res),
+      });
+      googleInitialized = true;
+      writeSdkCookie({ gsi: true });
     }
 
-    const scriptId = "google-gsi-script";
-    let script = document.getElementById(scriptId);
-    const handleScriptLoad = () => {
-      if (script) script.dataset.loaded = "true";
-      initGsi();
-    };
-
-    if (!script) {
-      script = document.createElement("script");
-      script.id = scriptId;
-      script.src = "https://accounts.google.com/gsi/client";
-      script.async = true;
-      script.defer = true;
-      script.addEventListener("load", handleScriptLoad, { once: true });
-      document.body.appendChild(script);
-    } else if (
-      script.dataset.loaded === "true" ||
-      script.readyState === "complete"
-    ) {
-      initGsi();
-    } else {
-      script.addEventListener("load", handleScriptLoad, { once: true });
+    if (googleHiddenBtnRef.current && !googleHiddenBtnRef.current.hasChildNodes()) {
+      window.google.accounts.id.renderButton(googleHiddenBtnRef.current, {
+        theme: "outline",
+        size: "large",
+      });
     }
-
-    return () => script?.removeEventListener("load", handleScriptLoad);
+    return true;
   }, []);
 
-  useEffect(() => {
-    if (!facebookAppId) return;
+  const ensureFacebookReady = useCallback(async () => {
+    if (!facebookAppId) return false;
+    await loadScriptOnce(
+      "facebook-jssdk",
+      "https://connect.facebook.net/en_US/sdk.js",
+      (p) => {
+        facebookScriptPromise = p;
+      },
+      () => facebookScriptPromise
+    );
 
-    const scriptId = "facebook-jssdk";
-    let script = document.getElementById(scriptId);
-    const initFacebookSdk = () => {
-      if (!window.FB) return;
+    if (!window.FB) return false;
+
+    if (!facebookInitialized) {
       window.FB.init({
         appId: facebookAppId,
         cookie: true,
         xfbml: false,
         version: facebookGraphVersion,
       });
-    };
-    const handleFacebookSdkLoad = () => {
-      if (script) script.dataset.loaded = "true";
-      initFacebookSdk();
-    };
-
-    window.fbAsyncInit = initFacebookSdk;
-    if (window.FB) {
-      initFacebookSdk();
-    } else if (!script) {
-      script = document.createElement("script");
-      script.id = scriptId;
-      script.src = "https://connect.facebook.net/en_US/sdk.js";
-      script.async = true;
-      script.defer = true;
-      script.addEventListener("load", handleFacebookSdkLoad, { once: true });
-      document.body.appendChild(script);
-    } else if (script.dataset.loaded === "true") {
-      initFacebookSdk();
-    } else {
-      script.addEventListener("load", handleFacebookSdkLoad, { once: true });
+      facebookInitialized = true;
+      writeSdkCookie({ fb: true });
     }
-
-    return () => script?.removeEventListener("load", handleFacebookSdkLoad);
+    return true;
   }, []);
 
-  const resetEmailAuthForm = () => {
+  // Warm SDKs in background once on mount without blocking initial paint
+  useEffect(() => {
+    void ensureGoogleReady().catch(() => {});
+    void ensureFacebookReady().catch(() => {});
+  }, [ensureFacebookReady, ensureGoogleReady]);
+
+  const resetEmailAuthForm = useCallback(() => {
     clearToken();
     setEmail("");
     setIsHuman(false);
@@ -306,9 +650,9 @@ export default function ShopLoginPage({
     setOtpInput("");
     setFieldError("");
     setStatusBanner({ type: "", text: "" });
-  };
+  }, [clearToken]);
 
-  const handleGoogleButtonClick = () => {
+  const handleGoogleButtonClick = useCallback(async () => {
     resetEmailAuthForm();
     if (!clientId) {
       setStatusBanner({
@@ -318,20 +662,29 @@ export default function ShopLoginPage({
       return;
     }
 
-    const hiddenBtn = googleHiddenBtnRef.current?.querySelector("div[role='button']");
-    if (hiddenBtn) {
-      hiddenBtn.click();
-    } else if (window.google?.accounts?.id) {
-      window.google.accounts.id.prompt();
-    } else {
-      setStatusBanner({
-        type: "error",
-        text: "Google Sign-In is still loading. Please try again in a moment.",
-      });
-    }
-  };
+    setIsGoogleLoading(true);
+    try {
+      const ready = await ensureGoogleReady();
+      if (!ready) {
+        setStatusBanner({
+          type: "error",
+          text: "Google Sign-In is still loading. Please try again in a moment.",
+        });
+        return;
+      }
 
-  const handleFacebookButtonClick = async () => {
+      const hiddenBtn = googleHiddenBtnRef.current?.querySelector("div[role='button']");
+      if (hiddenBtn) {
+        hiddenBtn.click();
+      } else {
+        window.google.accounts.id.prompt();
+      }
+    } finally {
+      setIsGoogleLoading(false);
+    }
+  }, [ensureGoogleReady, resetEmailAuthForm]);
+
+  const handleFacebookButtonClick = useCallback(async () => {
     resetEmailAuthForm();
 
     if (typeof onFacebookAuth === "function") {
@@ -347,40 +700,50 @@ export default function ShopLoginPage({
       return;
     }
 
-    if (!window.FB) {
+    setIsFacebookLoading(true);
+    try {
+      const ready = await ensureFacebookReady();
+      if (!ready || !window.FB) {
+        setIsFacebookLoading(false);
+        setStatusBanner({
+          type: "error",
+          text: "Facebook Sign-In is still loading. Please try again in a moment.",
+        });
+        return;
+      }
+
+      window.FB.login(
+        (response) => {
+          const accessToken = response?.authResponse?.accessToken;
+          if (!accessToken) {
+            setIsFacebookLoading(false);
+            setStatusBanner({
+              type: "info",
+              text: "Facebook sign-in was cancelled.",
+            });
+            return;
+          }
+
+          ShopAPIService.signInWithFacebook({
+            accessToken,
+            onNewShop: enterNewShopSetup,
+            onAuthenticated: completeLoginSession,
+            setStatusBanner,
+            setFieldError,
+          }).finally(() => setIsFacebookLoading(false));
+        },
+        { scope: "email, public_profile" }
+      );
+    } catch {
+      setIsFacebookLoading(false);
       setStatusBanner({
         type: "error",
-        text: "Facebook Sign-In is still loading. Please try again in a moment.",
+        text: "Could not initialize Facebook Sign-In.",
       });
-      return;
     }
+  }, [completeLoginSession,  enterNewShopSetup, ensureFacebookReady, onFacebookAuth, resetEmailAuthForm]);
 
-    setIsFacebookLoading(true);
-    window.FB.login(
-      (response) => {
-        const accessToken = response?.authResponse?.accessToken;
-        if (!accessToken) {
-          setIsFacebookLoading(false);
-          setStatusBanner({
-            type: "info",
-            text: "Facebook sign-in was cancelled.",
-          });
-          return;
-        }
-
-        ShopAPIService.signInWithFacebook({
-          accessToken,
-          onNewShop: enterNewShopSetup,
-          onAuthenticated: completeLoginSession,
-          setStatusBanner,
-          setFieldError,
-        }).finally(() => setIsFacebookLoading(false));
-      },
-      { scope: "email, public_profile" }
-    );
-  };
-
-  const handleBack = () => {
+  const handleBack = useCallback(() => {
     if (pendingSetup) {
       clearToken();
       setPendingSetup(null);
@@ -388,14 +751,10 @@ export default function ShopLoginPage({
       setStatusBanner({ type: "", text: "" });
       return;
     }
-    if (window.history.length > 1) {
-      navigate(-1);
-      return;
-    }
     navigate("/");
-  };
+  }, [clearToken, navigate, pendingSetup]);
 
-  const getValidatedEmail = () => {
+  const getValidatedEmail = useCallback(() => {
     const cleanEmail = email.trim().toLowerCase();
 
     if (!cleanEmail) {
@@ -413,9 +772,9 @@ export default function ShopLoginPage({
 
     setFieldError("");
     return cleanEmail;
-  };
+  }, [email, isHuman]);
 
-  const canSendOtp = () => {
+  const canSendOtp = useCallback(() => {
     if (isSending || cooldownLeft > 0) return false;
     const elapsedSeconds = Math.floor((Date.now() - lastRequestAt) / 1000);
     if (lastRequestAt > 0 && elapsedSeconds < COOLDOWN_SECONDS) {
@@ -423,9 +782,9 @@ export default function ShopLoginPage({
       return false;
     }
     return true;
-  };
+  }, [cooldownLeft, isSending, lastRequestAt]);
 
-  const sendOtp = async () => {
+  const sendOtp = useCallback(async () => {
     setFieldError("");
     setStatusBanner({ type: "", text: "" });
 
@@ -463,9 +822,9 @@ export default function ShopLoginPage({
     } finally {
       setIsSending(false);
     }
-  };
+  }, [canSendOtp, cooldownLeft, getValidatedEmail, isHuman]);
 
-  const verifyOtp = async () => {
+  const verifyOtp = useCallback(async () => {
     setStatusBanner({ type: "", text: "" });
 
     const cleanEmail = getValidatedEmail();
@@ -493,88 +852,97 @@ export default function ShopLoginPage({
     } finally {
       setIsVerifying(false);
     }
-  };
+  }, [completeLoginSession, enterNewShopSetup, getValidatedEmail, isHuman, otpInput]);
 
-  const handleCreateNewShop = async (event) => {
-    event.preventDefault();
-    setStatusBanner({ type: "", text: "" });
+  const handleCreateNewShop = useCallback(
+    async (event) => {
+      event.preventDefault();
+      setStatusBanner({ type: "", text: "" });
 
-    const trimmedName = shopName.trim();
-    const trimmedOwner = ownerName.trim();
-    const verifiedEmail = pendingSetup?.ownerEmail?.trim() || "";
+      const trimmedName = shopName.trim();
+      const trimmedOwner = ownerName.trim();
+      const verifiedEmail = pendingSetup?.ownerEmail?.trim() || "";
 
-    if (!trimmedName) {
-      setFieldError("Please enter your shop name.");
-      return;
-    }
-    if (!trimmedOwner) {
-      setFieldError("Please enter the shop owner's name.");
-      return;
-    }
-    if (!verifiedEmail) {
-      setStatusBanner({
-        type: "error",
-        text: "Verified owner email is missing. Please verify your email or social account again.",
-      });
-      return;
-    }
+      if (!trimmedName) {
+        setFieldError("Please enter your shop name.");
+        return;
+      }
+      if (!trimmedOwner) {
+        setFieldError("Please enter the shop owner's name.");
+        return;
+      }
+      if (!verifiedEmail) {
+        setStatusBanner({
+          type: "error",
+          text: "Verified owner email is missing. Please verify your email or social account again.",
+        });
+        return;
+      }
 
-    setFieldError("");
-    setIsCreatingShop(true);
+      setFieldError("");
+      setIsCreatingShop(true);
 
-    try {
-      const payload = {
-        shopName: trimmedName,
-        ownerName: trimmedOwner,
-        address: address?.trim() || null,
-      };
+      try {
+        const payload = {
+          shopName: trimmedName,
+          ownerName: trimmedOwner,
+          address: address?.trim() || null,
+        };
 
-      await ShopAPIService.registerNewShop({
-        payload,
-        fallbackShopName: trimmedName,
-        ownerEmail: verifiedEmail,
-        onAuthenticated: completeLoginSession,
-        setStatusBanner,
-        setFieldError,
-      });
-    } finally {
-      setIsCreatingShop(false);
-    }
-  };
+        await ShopAPIService.registerNewShop({
+          payload,
+          fallbackShopName: trimmedName,
+          ownerEmail: verifiedEmail,
+          onAuthenticated: completeLoginSession,
+          setStatusBanner,
+          setFieldError,
+        });
+      } finally {
+        setIsCreatingShop(false);
+      }
+    },
+    [address, completeLoginSession, ownerName, pendingSetup?.ownerEmail, shopName]
+  );
 
-  const hasEmail = email.trim() !== "";
-  const isOtpComplete = /^\d{6}$/.test(otpInput.trim());
+  const isOtpSubmitDisabled = useMemo(() => {
+    const hasEmail = email.trim() !== "";
+    const isOtpComplete = /^\d{6}$/.test(otpInput.trim());
+    return (
+      isSending ||
+      isVerifying ||
+      !hasEmail ||
+      !isHuman ||
+      (verificationOpen && !isOtpComplete)
+    );
+  }, [email, isHuman, isSending, isVerifying, otpInput, verificationOpen]);
 
-  const isOtpSubmitDisabled =
-    isSending ||
-    isVerifying ||
-    !hasEmail ||
-    !isHuman ||
-    (verificationOpen && !isOtpComplete);
-  const handleOtpSubmit = async (event) => {
-    event.preventDefault();
-    if (verificationOpen) {
-      await verifyOtp();
-    } else {
-      await sendOtp();
-    }
-  };
+  const handleOtpSubmit = useCallback(
+    async (event) => {
+      event.preventDefault();
+      if (verificationOpen) {
+        await verifyOtp();
+      } else {
+        await sendOtp();
+      }
+    },
+    [sendOtp, verificationOpen, verifyOtp]
+  );
 
-  const handleOtpChange = (index, value) => {
+  const handleOtpChange = useCallback((index, value) => {
     const digit = value.replace(/\D/g, "").slice(-1);
-    const nextOtp = otpInput.split("");
-    nextOtp[index] = digit;
-    const updatedOtp = nextOtp.join("").slice(0, 6);
-
-    setOtpInput(updatedOtp);
+    setOtpInput((prev) => {
+      const nextOtp = prev.split("");
+      nextOtp[index] = digit;
+      return nextOtp.join("").slice(0, 6);
+    });
     setFieldError("");
 
     if (digit && index < 5) {
       otpRefs.current[index + 1]?.focus();
     }
-  };
+  }, []);
 
-  const handleOtpPaste = (event) => {
+  const handleOtpPaste = useCallback((event) => {
     const pastedCode = event.clipboardData
       .getData("text")
       .replace(/\D/g, "")
@@ -586,99 +954,53 @@ export default function ShopLoginPage({
     setOtpInput(pastedCode);
     setFieldError("");
     otpRefs.current[Math.min(pastedCode.length, 5)]?.focus();
-  };
+  }, []);
 
-  const handleResendOtp = async () => {
+  const handleResendOtp = useCallback(async () => {
     if (cooldownLeft > 0 || isSending) return;
     setOtpInput("");
     await sendOtp();
     otpRefs.current[0]?.focus();
-  };
+  }, [cooldownLeft, isSending, sendOtp]);
+
+  const bannerStyle = useMemo(() => {
+    if (statusBanner.type === "success") return styles.accentSoft;
+    if (statusBanner.type === "error") return styles.dangerSoft;
+    return styles.secondarySoft;
+  }, [statusBanner.type]);
 
   return (
-    <div
-      className="qp-page flex min-h-screen flex-col"
-      style={{
-        backgroundColor: "var(--bg-page, #f6f8f7)",
-        color: "var(--text-primary, #0f172a)",
-      }}
-    >
+    <div className="qp-page flex min-h-screen flex-col" style={styles.page}>
       <div ref={googleHiddenBtnRef} className="hidden" aria-hidden="true" />
 
-      <header
-        className="border-b"
-        style={{
-          backgroundColor: "var(--bg-surface, #ffffff)",
-          borderColor: "var(--border-subtle, #dde5e0)",
-        }}
-      >
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <button
-              type="button"
-              onClick={handleBack}
-              aria-label="Go back"
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors sm:text-sm"
-              style={{
-                backgroundColor: "var(--bg-surface-muted, #eef3f0)",
-                borderColor: "var(--border-subtle, #dde5e0)",
-                color: "var(--text-primary, #0f172a)",
-              }}
-            >
-              ← Back
-            </button>
-
-            <Link to="/" className="flex min-w-0 items-center gap-2.5">
-              <div
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl font-extrabold shadow-xs"
-                style={{
-                  backgroundColor: "var(--bg-accent, #0f5c45)",
-                  color: "var(--text-on-accent, #ffffff)",
-                }}
-              >
-                PQ
-              </div>
-              <span
-                className="truncate text-base font-extrabold tracking-tight sm:text-lg"
-                style={{ color: "var(--text-primary, #0f172a)" }}
-              >
-                QuickPrint
-              </span>
-            </Link>
-          </div>
-
-          <span
-            className="hidden rounded-full border px-3 py-1 text-xs font-bold sm:inline-block"
-            style={{
-              backgroundColor: "var(--bg-accent-soft, #e6f3ee)",
-              borderColor: "var(--border-accent, #0f5c45)",
-              color: "var(--text-accent, #0f5c45)",
-            }}
-          >
-            Shop Owner Portal
-          </span>
-        </div>
-      </header>
+      <CustomHeader
+        title="QuickPrint"
+        brandMark="QP"
+        brandTo="/"
+        onBack={handleBack}
+        backLabel="Back"
+        actions={styles.portalBadge}
+      />
 
       <main className="flex min-h-0 flex-1 items-center justify-center px-4 py-4 sm:px-6">
         <div
           className="qp-card qp-login-split overflow-hidden rounded-3xl border"
-          style={{
-            backgroundColor: "var(--bg-surface, #ffffff)",
-            borderColor: "var(--border-subtle, #dde5e0)",
-          }}
+          style={styles.card}
         >
           {/* LEFT COLUMN: Auth / New Shop Setup */}
           <div className="qp-login-form-col flex flex-col justify-between p-6 sm:p-9 lg:p-10">
             <div className="space-y-6">
-              <div >
+              <div>
+                {pendingSetup && (
+                  <p
+                    className="mb-2 inline-flex rounded-full border px-3 py-1 text-xs font-bold uppercase tracking-widest"
+                    style={styles.secondarySoft}
+                  >
+                    Step 1 of 3 · REGISTER SHOP
+                  </p>
+                )}
 
-                {pendingSetup && <p className="mb-2 inline-flex rounded-full border px-3 py-1 text-xs font-bold uppercase tracking-widest" style={themeStyles.secondarySoft}>Step 1 of 3 · REGISTER SHOP</p>}
-
-                <h1
-                  className="mt-3 text-2xl font-extrabold tracking-tight sm:text-3xl"
-                  style={{ color: "var(--text-primary, #0f172a)" }}
-                >
+                <h1 className="mt-3 text-2xl font-extrabold tracking-tight sm:text-3xl">
                   {pendingSetup
                     ? "Register Your Shop"
                     : authIntent === "register"
@@ -686,15 +1008,14 @@ export default function ShopLoginPage({
                       : "Sign in"}
                 </h1>
 
-                <p
-                  className="mt-1.5 text-sm"
-                  style={{ color: "var(--text-secondary, #475569)" }}
-                >
+                <p className="mt-1.5 text-sm" style={{ color: "var(--text-secondary, #475569)" }}>
                   {pendingSetup
                     ? "Enter your shop details below. Default print pricing is created automatically."
                     : authIntent === "register"
                       ? "Verify your email or social account first to set up your shop:"
-                      : "Welcome back! Select a method to sign in or create a new shop:"}
+                      : cachedShopHint?.email
+                        ? `Welcome back (${cachedShopHint.email})! Select a method to sign in:`
+                        : "Welcome back! Select a method to sign in or create a new shop:"}
                 </p>
               </div>
 
@@ -703,25 +1024,7 @@ export default function ShopLoginPage({
                   role={statusBanner.type === "error" ? "alert" : "status"}
                   aria-live={statusBanner.type === "error" ? "assertive" : "polite"}
                   className="relative rounded-xl border py-3 pr-9 pl-4 text-xs font-semibold sm:text-sm"
-                  style={
-                    statusBanner.type === "success"
-                      ? {
-                        backgroundColor: "var(--bg-accent-soft, #e6f3ee)",
-                        borderColor: "var(--border-accent, #0f5c45)",
-                        color: "var(--text-accent, #0f5c45)",
-                      }
-                      : statusBanner.type === "error"
-                        ? {
-                          backgroundColor: "var(--bg-danger-soft, #fff1f2)",
-                          borderColor: "var(--text-danger, #e11d48)",
-                          color: "var(--text-danger, #e11d48)",
-                        }
-                        : {
-                          backgroundColor: "var(--bg-secondary-soft, #fff3e6)",
-                          borderColor: "var(--border-secondary, #f28c28)",
-                          color: "var(--text-secondary-accent, #c96a0e)",
-                        }
-                  }
+                  style={bannerStyle}
                 >
                   <span>{statusBanner.text}</span>
                   <button
@@ -743,11 +1046,7 @@ export default function ShopLoginPage({
                       disabled={isGoogleLoading}
                       onClick={handleGoogleButtonClick}
                       className="flex cursor-pointer items-center justify-center gap-2.5 rounded-xl border px-4 py-2.5 text-sm font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-60"
-                      style={{
-                        backgroundColor: "var(--bg-surface-muted, #eef3f0)",
-                        borderColor: "var(--border-subtle, #dde5e0)",
-                        color: "var(--text-primary, #0f172a)",
-                      }}
+                      style={styles.mutedBtn}
                     >
                       <GoogleIcon />
                       <span>{isGoogleLoading ? "Connecting..." : "Google"}</span>
@@ -758,11 +1057,7 @@ export default function ShopLoginPage({
                       disabled={isFacebookLoading}
                       onClick={handleFacebookButtonClick}
                       className="flex cursor-pointer items-center justify-center gap-2.5 rounded-xl border px-4 py-2.5 text-sm font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-60"
-                      style={{
-                        backgroundColor: "var(--bg-surface-muted, #eef3f0)",
-                        borderColor: "var(--border-subtle, #dde5e0)",
-                        color: "var(--text-primary, #0f172a)",
-                      }}
+                      style={styles.mutedBtn}
                     >
                       <FacebookIcon />
                       <span>{isFacebookLoading ? "Connecting..." : "Facebook"}</span>
@@ -786,11 +1081,7 @@ export default function ShopLoginPage({
                     />
                   </div>
 
-                  <form
-                    onSubmit={handleOtpSubmit}
-                    className="space-y-4"
-                    noValidate
-                  >
+                  <form onSubmit={handleOtpSubmit} className="space-y-4" noValidate>
                     <div>
                       <label htmlFor="shop-login-email" className="sr-only">
                         Email address
@@ -843,7 +1134,10 @@ export default function ShopLoginPage({
                       )}
                     </div>
 
-                    <label htmlFor="shop-human-verification" className="flex min-h-[44px] w-full cursor-pointer items-center gap-2.5 rounded-xl border-2 border-[#ccc] bg-[#eee] px-3 py-2 text-[#171717] sm:gap-3 sm:px-3.5 sm:py-2.5">
+                    <label
+                      htmlFor="shop-human-verification"
+                      className="flex min-h-[44px] w-full cursor-pointer items-center gap-2.5 rounded-xl border-2 border-[#ccc] bg-[#eee] px-3 py-2 text-[#171717] sm:gap-3 sm:px-3.5 sm:py-2.5"
+                    >
                       <input
                         id="shop-human-verification"
                         type="checkbox"
@@ -889,13 +1183,9 @@ export default function ShopLoginPage({
                             disabled={isSending || cooldownLeft > 0}
                             onClick={handleResendOtp}
                             className="cursor-pointer text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"
-                            style={{
-                              color: "var(--text-secondary-accent, #c96a0e)",
-                            }}
+                            style={{ color: "var(--text-secondary-accent, #c96a0e)" }}
                           >
-                            {cooldownLeft > 0
-                              ? `Resend in ${cooldownLeft}s`
-                              : "Resend OTP"}
+                            {cooldownLeft > 0 ? `Resend in ${cooldownLeft}s` : "Resend OTP"}
                           </button>
                         </div>
 
@@ -918,15 +1208,9 @@ export default function ShopLoginPage({
                               pattern="[0-9]*"
                               maxLength={1}
                               value={otpInput[index] || ""}
-                              onChange={(event) =>
-                                handleOtpChange(index, event.target.value)
-                              }
+                              onChange={(event) => handleOtpChange(index, event.target.value)}
                               onKeyDown={(event) => {
-                                if (
-                                  event.key === "Backspace" &&
-                                  !otpInput[index] &&
-                                  index > 0
-                                ) {
+                                if (event.key === "Backspace" && !otpInput[index] && index > 0) {
                                   otpRefs.current[index - 1]?.focus();
                                 }
                                 if (event.key === "ArrowLeft" && index > 0) {
@@ -971,19 +1255,11 @@ export default function ShopLoginPage({
                   </form>
                 </div>
               ) : (
-                <form
-                  onSubmit={handleCreateNewShop}
-                  className="space-y-3.5"
-                  noValidate
-                >
+                <form onSubmit={handleCreateNewShop} className="space-y-3.5" noValidate>
                   {pendingSetup.ownerEmail && (
                     <div
                       className="flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-bold"
-                      style={{
-                        backgroundColor: "var(--bg-accent-soft, #e6f3ee)",
-                        borderColor: "var(--border-accent, #0f5c45)",
-                        color: "var(--text-accent, #0f5c45)",
-                      }}
+                      style={styles.accentSoft}
                     >
                       <span className="truncate">
                         Verified: <span className="underline">{pendingSetup.ownerEmail}</span>
@@ -1015,8 +1291,7 @@ export default function ShopLoginPage({
                       placeholder="e.g. QuickCopy Xerox & Print"
                       value={shopName}
                       onChange={(event) => {
-                        const nextName = event.target.value;
-                        setShopName(nextName);
+                        setShopName(event.target.value);
                         setFieldError("");
                       }}
                       className="qp-input w-full rounded-xl border px-3.5 py-2.5 text-sm font-semibold"
@@ -1046,7 +1321,6 @@ export default function ShopLoginPage({
                   </div>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-
                     <div>
                       <label
                         htmlFor="new-shop-address"
@@ -1081,9 +1355,7 @@ export default function ShopLoginPage({
                     disabled={isCreatingShop}
                     className="qp-btn-primary w-full cursor-pointer rounded-xl px-5 py-3 text-sm font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    {isCreatingShop
-                      ? "Creating Shop..."
-                      : "Create Shop & Open Dashboard"}
+                    {isCreatingShop ? "Creating Shop..." : "Create Shop & Open Dashboard"}
                   </button>
                 </form>
               )}
@@ -1147,314 +1419,7 @@ export default function ShopLoginPage({
             </div>
           </div>
 
-          {/* RIGHT COLUMN: Feature & Workflow Slider (lg+ wide screens) */}
-          <aside
-            onMouseEnter={() => setIsSliderPaused(true)}
-            onMouseLeave={() => setIsSliderPaused(false)}
-            aria-label="Platform overview and workflow"
-            className="qp-login-slider relative flex-col justify-between overflow-hidden p-8 xl:p-10"
-            style={{
-              backgroundColor: "var(--bg-accent, #0f5c45)",
-              color: "#ffffff",
-            }}
-          >
-            <div className="relative z-10 flex items-center justify-between">
-              <span
-                className="inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-bold uppercase tracking-wider"
-                style={{
-                  backgroundColor: "rgba(255, 255, 255, 0.16)",
-                  color: "#ffffff",
-                }}
-              >
-                <span
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: "var(--bg-secondary, #f28c28)" }}
-                />
-                {currentSlide.badge}
-              </span>
-
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  aria-label="Previous slide"
-                  onClick={() =>
-                    setActiveSlide(
-                      (prev) =>
-                        (prev - 1 + FEATURE_SLIDES.length) %
-                        FEATURE_SLIDES.length
-                    )
-                  }
-                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-base font-bold text-white transition-colors hover:bg-white/20"
-                  style={{ backgroundColor: "rgba(255, 255, 255, 0.12)" }}
-                >
-                  ‹
-                </button>
-                <button
-                  type="button"
-                  aria-label="Next slide"
-                  onClick={() =>
-                    setActiveSlide((prev) => (prev + 1) % FEATURE_SLIDES.length)
-                  }
-                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-base font-bold text-white transition-colors hover:bg-white/20"
-                  style={{ backgroundColor: "rgba(255, 255, 255, 0.12)" }}
-                >
-                  ›
-                </button>
-              </div>
-            </div>
-
-            <div className="relative z-10 my-6">
-              <div
-                className="rounded-2xl border p-5 shadow-lg"
-                style={{
-                  backgroundColor: "var(--bg-surface, #ffffff)",
-                  borderColor: "var(--border-subtle, #dde5e0)",
-                  color: "var(--text-primary, #0f172a)",
-                }}
-              >
-                <div
-                  className="mb-4 flex items-center justify-between border-b pb-3"
-                  style={{ borderColor: "var(--border-subtle, #dde5e0)" }}
-                >
-                  <div className="flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-full bg-rose-400" />
-                    <span className="h-2.5 w-2.5 rounded-full bg-amber-400" />
-                    <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
-                  </div>
-                  <span
-                    className="rounded-md px-2 py-0.5 text-[11px] font-extrabold"
-                    style={{
-                      backgroundColor: "var(--bg-secondary-soft, #fff3e6)",
-                      color: "var(--text-secondary-accent, #c96a0e)",
-                    }}
-                  >
-                    {currentSlide.stepLabel}
-                  </span>
-                </div>
-
-                {activeSlide === 0 && (
-                  <div className="space-y-3">
-                    <div
-                      className="flex items-center justify-between rounded-xl border p-3"
-                      style={{
-                        backgroundColor: "var(--bg-surface-muted, #eef3f0)",
-                        borderColor: "var(--border-subtle, #dde5e0)",
-                      }}
-                    >
-                      <div>
-                        <p className="text-xs font-extrabold">
-                          Final_Thesis_Report.pdf
-                        </p>
-                        <p
-                          className="text-[11px]"
-                          style={{ color: "var(--text-muted, #64748b)" }}
-                        >
-                          42 pages · B&amp;W Double-Sided · Spiral Bind
-                        </p>
-                      </div>
-                      <span
-                        className="rounded-lg px-2.5 py-1 text-xs font-extrabold"
-                        style={{
-                          backgroundColor: "var(--bg-accent-soft, #e6f3ee)",
-                          color: "var(--text-accent, #0f5c45)",
-                        }}
-                      >
-                        ₹94
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-2 text-center">
-                      {[
-                        { label: "B&W / pg", val: "₹2" },
-                        { label: "Color / pg", val: "₹10" },
-                        { label: "Binding", val: "₹20" },
-                      ].map((item) => (
-                        <div
-                          key={item.label}
-                          className="rounded-xl border p-2.5"
-                          style={{
-                            backgroundColor: "var(--bg-surface-muted, #eef3f0)",
-                            borderColor: "var(--border-subtle, #dde5e0)",
-                          }}
-                        >
-                          <p
-                            className="text-[11px] font-semibold"
-                            style={{ color: "var(--text-muted, #64748b)" }}
-                          >
-                            {item.label}
-                          </p>
-                          <p
-                            className="mt-0.5 text-sm font-extrabold"
-                            style={{ color: "var(--text-accent, #0f5c45)" }}
-                          >
-                            {item.val}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {activeSlide === 1 && (
-                  <div className="space-y-2.5">
-                    {[
-                      {
-                        code: "#QP-408",
-                        customer: "Aarav S. · 18 pages Color",
-                        status: "Ready",
-                        accent: true,
-                      },
-                      {
-                        code: "#QP-409",
-                        customer: "Priya M. · 65 pages B&W",
-                        status: "Printing",
-                        accent: false,
-                      },
-                      {
-                        code: "#QP-410",
-                        customer: "Rohan K. · 4 pages ID Card",
-                        status: "Queued",
-                        accent: false,
-                      },
-                    ].map((order) => (
-                      <div
-                        key={order.code}
-                        className="flex items-center justify-between rounded-xl border px-3 py-2.5"
-                        style={{
-                          backgroundColor: "var(--bg-surface-muted, #eef3f0)",
-                          borderColor: "var(--border-subtle, #dde5e0)",
-                        }}
-                      >
-                        <div>
-                          <p className="text-xs font-extrabold">{order.code}</p>
-                          <p
-                            className="text-[11px]"
-                            style={{ color: "var(--text-secondary, #475569)" }}
-                          >
-                            {order.customer}
-                          </p>
-                        </div>
-                        <span
-                          className="rounded-full px-2.5 py-0.5 text-[11px] font-bold"
-                          style={
-                            order.accent
-                              ? {
-                                backgroundColor:
-                                  "var(--bg-accent-soft, #e6f3ee)",
-                                color: "var(--text-accent, #0f5c45)",
-                              }
-                              : {
-                                backgroundColor:
-                                  "var(--bg-secondary-soft, #fff3e6)",
-                                color:
-                                  "var(--text-secondary-accent, #c96a0e)",
-                              }
-                          }
-                        >
-                          {order.status}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {activeSlide === 2 && (
-                  <div className="space-y-3">
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div
-                        className="rounded-xl border p-3"
-                        style={{
-                          backgroundColor: "var(--bg-surface-muted, #eef3f0)",
-                          borderColor: "var(--border-subtle, #dde5e0)",
-                        }}
-                      >
-                        <p
-                          className="text-[11px] font-semibold"
-                          style={{ color: "var(--text-muted, #64748b)" }}
-                        >
-                          Today&apos;s Orders
-                        </p>
-                        <p className="mt-1 text-xl font-extrabold">48 Jobs</p>
-                      </div>
-                      <div
-                        className="rounded-xl border p-3"
-                        style={{
-                          backgroundColor: "var(--bg-surface-muted, #eef3f0)",
-                          borderColor: "var(--border-subtle, #dde5e0)",
-                        }}
-                      >
-                        <p
-                          className="text-[11px] font-semibold"
-                          style={{ color: "var(--text-muted, #64748b)" }}
-                        >
-                          Counter Status
-                        </p>
-                        <p
-                          className="mt-1 text-sm font-extrabold"
-                          style={{ color: "var(--text-accent, #0f5c45)" }}
-                        >
-                          ● Accepting Prints
-                        </p>
-                      </div>
-                    </div>
-                    <ul className="space-y-1.5 pt-1">
-                      {currentSlide.highlights.map((point) => (
-                        <li
-                          key={point}
-                          className="flex items-center gap-2 text-xs font-semibold"
-                          style={{ color: "var(--text-secondary, #475569)" }}
-                        >
-                          <span
-                            className="h-1.5 w-1.5 shrink-0 rounded-full"
-                            style={{
-                              backgroundColor: "var(--bg-secondary, #f28c28)",
-                            }}
-                          />
-                          {point}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="relative z-10 space-y-4">
-              <div>
-                <h2 className="text-xl font-extrabold tracking-tight text-white">
-                  {currentSlide.title}
-                </h2>
-                <p className="mt-1.5 text-xs leading-relaxed text-white/90">
-                  {currentSlide.description}
-                </p>
-              </div>
-
-              <div
-                className="flex items-center justify-center gap-2"
-                role="tablist"
-                aria-label="Feature slides"
-              >
-                {FEATURE_SLIDES.map((slide, index) => (
-                  <button
-                    key={slide.title}
-                    type="button"
-                    role="tab"
-                    aria-selected={activeSlide === index}
-                    aria-label={`Slide ${index + 1}: ${slide.title}`}
-                    onClick={() => setActiveSlide(index)}
-                    className="h-2 cursor-pointer rounded-full transition-all"
-                    style={{
-                      width: activeSlide === index ? "24px" : "8px",
-                      backgroundColor:
-                        activeSlide === index
-                          ? "var(--bg-secondary, #f28c28)"
-                          : "rgba(255, 255, 255, 0.45)",
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
-          </aside>
+          <FeatureSlider />
         </div>
       </main>
     </div>

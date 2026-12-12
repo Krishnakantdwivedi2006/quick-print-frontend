@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import ShopApiClient from "../api/shopAPI.js";
 import { useShopAuth } from "../context/authContext.jsx";
-import ShopHeader from "./ShopHeader.jsx";
+import CustomHeader from "../styles/CustomHeader.jsx";
 
 const themeStyles = {
   page: { backgroundColor: "var(--bg-page)", color: "var(--text-primary)" },
@@ -201,9 +201,13 @@ export default function AccountDetail() {
 
   return (
     <div className="qp-page flex min-h-screen flex-col" style={themeStyles.page}>
-      <ShopHeader title={shopName} subtitle={` Account Details`} shopSlug={shopSlug}
-              actions={<button type="button" onClick={() => navigate(`/shop/${shopSlug}/dashboard`)} className="rounded-xl border px-3 py-2 text-xs font-bold" style={themeStyles.border}>Dashboard</button>} />
-      
+      <CustomHeader
+        title={shopName}
+        subtitle={` Account Details`} shopSlug={shopSlug}
+        onBack
+        backLabel="Dashboard"
+      />
+
       <main className="mx-auto w-full max-w-2xl flex-1 px-4 py-7 sm:px-6 sm:py-9">
         <div className="mb-6">
           <p className="mb-2 inline-flex rounded-full border px-3 py-1 text-xs font-bold uppercase tracking-widest" style={themeStyles.secondarySoft}>Step 2 of 3 · Account Setup</p>
@@ -248,7 +252,7 @@ export default function AccountDetail() {
           <div className="flex flex-col-reverse justify-between gap-3 border-t pt-5 sm:flex-row sm:items-center" style={themeStyles.border}>
             <button type="button" onClick={() => navigate("/shop/onboarding/description")} className="rounded-xl border px-5 py-3 text-sm font-bold" style={themeStyles.border}>Continue to pricing</button>
             <div className="flex flex-col gap-2 sm:flex-row">
-            <button type="submit" disabled={isSaving || !hasAccountChanges} className="qp-btn-primary rounded-xl px-5 py-3 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-50">{isSaving ? "Saving…" : "Save payment details"}</button>
+              <button type="submit" disabled={isSaving || !hasAccountChanges} className="qp-btn-primary rounded-xl px-5 py-3 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-50">{isSaving ? "Saving…" : "Save payment details"}</button>
               {!saved && !pricingAlreadySet && <button type="button" onClick={() => { if (window.confirm("You can add bank or UPI details later, but customers will not be able to pay online.")) navigate("/shop/onboarding/description"); }} className="rounded-xl border px-5 py-3 text-sm font-bold" style={themeStyles.border}>Skip for now</button>}
             </div>
           </div>

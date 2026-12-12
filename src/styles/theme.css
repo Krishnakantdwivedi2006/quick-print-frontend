@@ -15,6 +15,7 @@
   --bg-secondary-soft: #fff3e6;
 
   --bg-danger-soft: #fff1f2;
+  --bg-warning-soft: #fef9c3;
 
   --text-primary: #0f172a;
   --text-secondary: #475569;
@@ -24,11 +25,13 @@
   --text-on-accent: #ffffff;
   --text-on-secondary: #ffffff;
   --text-danger: #e11d48;
+  --text-warning: #a16207;
 
   --border-subtle: #dde5e0;
   --border-strong: #c2cfc7;
   --border-accent: #0f5c45;
   --border-secondary: #f28c28;
+  --border-warning: #eab308;
   --ring-accent: rgba(15, 92, 69, 0.2);
 
   --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05);
@@ -50,6 +53,7 @@
   --bg-secondary-soft: rgba(242, 140, 40, 0.18);
 
   --bg-danger-soft: rgba(244, 63, 94, 0.14);
+  --bg-warning-soft: rgba(234, 179, 8, 0.16);
 
   --text-primary: #f4f7f5;
   --text-secondary: #cbd5e1;
@@ -59,11 +63,13 @@
   --text-on-accent: #ffffff;
   --text-on-secondary: #ffffff;
   --text-danger: #fb7185;
+  --text-warning: #facc15;
 
   --border-subtle: #1e2d27;
   --border-strong: #2f453d;
   --border-accent: #10b981;
   --border-secondary: #f28c28;
+  --border-warning: #ca8a04;
   --ring-accent: rgba(16, 185, 129, 0.25);
 
   --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.45);
@@ -163,19 +169,13 @@ body {
   }
 }
 
-/* .qp-login-split {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  width: 100%;
-  max-width: 28rem;
-  min-height: 520px;
+.qp-shop-header button {
+  color: var(--text-primary) !important;
+  font-size: 0.75rem !important;
+  line-height: 1rem !important;
+  white-space: nowrap;
+  min-height: 40px;
 }
-
-.qp-login-slider {
-  display: none;
-} */
-
-
 
 
 .qp-login-split {

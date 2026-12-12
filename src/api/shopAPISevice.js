@@ -135,7 +135,8 @@ class ShopAPIService {
       const data = await ShopApiClient.registerShop(payload);
       onAuthenticated?.(
         {
-          token: data.token,
+          ...data,
+          token: data.accessToken || data.token,
           shop: {
             ...data.shop,
             shop_name: data.shop?.shop_name || data.shop?.name || fallbackShopName,
@@ -153,6 +154,7 @@ class ShopAPIService {
       return { ok: false };
     }
   }
+
 }
 
 export default ShopAPIService;
